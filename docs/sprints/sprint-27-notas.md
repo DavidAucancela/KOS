@@ -1,0 +1,85 @@
+# Notas — Sprint 27: calidad de las recomendaciones (v1.0)
+
+**Estado:** 🟡 Apuntes en construcción (iniciados 2026-10-02). No es el documento de diseño todavía:
+acumula hallazgos y decisiones hasta que el alcance esté definido con el usuario. Ningún punto se
+implementa sin el documento aprobado (regla del proyecto: docs antes que código).
+
+## Contexto
+
+La primera ventana de medición de v1.0 (2026-08-18 → 2026-09-18) no cumplió el criterio de salida
+(doc 07). La revisión del 2026-10-02 de las 21 recomendaciones mostró que el problema no es solo
+ruido: el detector de lagunas mide un artefacto del extractor.
+
+## Hallazgos (2026-10-02)
+
+1. **El prompt de extracción siembra `confidence = 0.0`.** `s7_entities.py` (y `s8`) piden
+   `"confidence": 0.0-1.0` como plantilla y `llama3.2` copia el primer valor. 355 de 4.093
+   entidades tienen confianza exactamente 0.0 (416 con alguna fuente en 0.0), aportadas por 418 de
+   1.057 notas. `gaps_by_prerequisite` toma `confidence < 0.5` como "poco evidenciado", así que
+   estos nodos encabezan siempre las lagunas. 20 de las 21 recomendaciones tienen nodo en 0.0.
+2. **`PREREQUISITE_OF` bidireccional.** 70 pares A→B y B→A sobre 752 aristas del tipo. Caso
+   extremo: la transcripción del Zoom con Jonathan (Depuración ↔ Derecho/Tesorería/Odontología…).
+3. **Recomendaciones sin `evidence[]`.** Las 21 tienen `evidence: []`; no se pueden verificar desde
+   la recomendación (regla 4 del proyecto).
+4. **Procedencia mal etiquetada.** El extractor LLM no pasa `extracted_by` a `merge_node`/
+   `merge_relation`; todo queda como el default `parser@v1`.
+5. **Definición pasiva de "útil"** (ya en deuda técnica): `pending` sin descartar cuenta como útil.
+6. **0 contradicciones** en la ventana (veredicto conservador de `llama3.2`).
+
+## Candidatos de alcance (sin decidir)
+
+- [ ] Prompt s7/s8 sin plantilla `0.0-1.0`; tratar 0.0 como "ausente" al parsear.
+- [x] Reparar el grafo existente: camino rápido aplicado 2026-10-02 (ver "Reprocesar" abajo).
+- [ ] **Rediseñar la señal de lagunas**: con datos limpios, "baja confianza" casi no deja candidatos.
+- [ ] Filtro previo de lagunas: excluir ciclos A↔B, comandos/scripts (`npm …`, `init-db`), palabras
+      sueltas en mayúsculas, encabezados/frases de sección.
+- [ ] `evidence[]` en cada recomendación (fuentes del nodo y de sus aristas `PREREQUISITE_OF`).
+- [ ] "Útil" = aceptada explícitamente; descartada = señal de ruido (doc 11 §10 + `recommendations_report.py`).
+- [ ] `qwen3:14b` para el veredicto de contradicción.
+- [ ] `extracted_by = llm@<modelo>` en el extractor.
+- [ ] _(más puntos a definir con el usuario)_
+
+## Reprocesar el grafo
+
+- **Decidido 2026-10-02: camino rápido, en local** (antes de la fase D de Railway, para migrar
+  datos limpios; Supabase/Aura siguen vacíos).
+- **Aplicado 2026-10-02** con `scripts/repair_zero_confidence.py --apply`: cada `0.0` de
+  `source_confidences` pasa al default neutro de `EntityCandidate` (0.5) y `confidence` se recalcula
+  con la fórmula de doc 04 §5, sin bajar nunca un valor. No toca `Document` ni nodos `locked`.
+  584 nodos con algún 0.0, 373 con `confidence` modificada. Respaldo local en
+  `backups/repair_zero_confidence_20261002T202753Z.json`.
+- No recupera la confianza real. La re-extracción fiel (418 notas, ~8 h) queda como opción
+  posterior, una vez corregido el prompt.
+
+### Consecuencia: el detector de lagunas se queda casi sin señal
+
+Candidatos de `gaps_by_prerequisite` (nodos `PREREQUISITE_OF` con `confidence < 0.5`): **35 antes
+de la reparación → 5 después**, y los 5 también son ruido:
+
+- `Excel` y `criterios`: entidades que el LLM clasificó como `Document` (clasificación de tipos,
+  deuda conocida). Por eso el script no las tocó.
+- `Reconocimiento ↔ Escaneo`: otro ciclo `PREREQUISITE_OF` bidireccional.
+- `eficiencia de desempeño`: frase de la nota "Correcciones" de la tesis.
+
+Conclusión: casi toda la señal de lagunas de la primera ventana venía del bug del 0.0. Con datos
+limpios, "baja confianza del nodo" no es un proxy útil de "laguna de conocimiento". El sprint 27
+tiene que **rediseñar la señal de lagunas**, no solo filtrar ruido. Si no, la próxima ventana
+fallará por falta de recomendaciones en vez de por exceso de ruido.
+
+## Revisión de las 21 recomendaciones (línea base)
+
+**Veredicto del usuario 2026-10-02: las 21 no son útiles (0/21).** Registradas como `dismissed` en
+Postgres local con motivo (mismo servicio que `PATCH /v1/recommendations/{id}`); al estar
+descartadas, `has_active_recommendation` evita que reaparezcan.
+
+| # | Recomendación | Nota de origen | Causa principal |
+|---|---|---|---|
+| 1 | Hashcat | Anteproyecto V2, Kali Linux | Mención en una lista, no prerrequisito; el nodo ya estaba en 1.0 |
+| 2–4, 6, 20, 21 | Derecho, Tesorería, Odontología, Centro de costo, Depuración, Ciencias administrativas | Transcripción Zoom Jonathan | Unidades de una tabla; ciclo `PREREQUISITE_OF`; confidence 0.0 |
+| 5 | K-medias | No supervisado | El texto enumera algoritmos, no los ordena; confidence 0.0 |
+| 7, 9–12 | preguntas críticas, análisis de resultados, conclusiones, defender con mayor solidez, normas de titulación | Correcciones (tesis) | Frases de un cuestionario al jurado; confidence 0.0 |
+| 8 | corte | Entrada de datos | Ejercicio de programación; confidence 0.0 |
+| 13–15 | init-db, check-env, install | comandos | Pasos de setup (comandos); confidence 0.0 |
+| 16 | PRIMERO | Clase 14 | Palabra en mayúsculas de una frase; confidence 0.0 |
+| 17 | Excel | Puntos a considerar | Tipo mal clasificado (`Document`); confidence 0.0 |
+| 18–19 | npm run lint, npm run build | vue.js | Comandos; confidence 0.0 |
