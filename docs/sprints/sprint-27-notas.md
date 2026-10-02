@@ -1,6 +1,7 @@
 # Notas — Sprint 27: calidad de las recomendaciones (v1.0)
 
-**Estado:** 🟡 Apuntes en construcción (iniciados 2026-10-02). No es el documento de diseño todavía:
+**Estado:** 🟡 Apuntes (iniciados 2026-10-02). El documento de diseño es
+[doc 16](../16-calidad-del-recomendador.md); estos apuntes quedan como registro de la revisión. Originalmente:
 acumula hallazgos y decisiones hasta que el alcance esté definido con el usuario. Ningún punto se
 implementa sin el documento aprobado (regla del proyecto: docs antes que código).
 
