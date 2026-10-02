@@ -37,7 +37,36 @@ ruido: el detector de lagunas mide un artefacto del extractor.
 - [ ] "Útil" = aceptada explícitamente; descartada = señal de ruido (doc 11 §10 + `recommendations_report.py`).
 - [ ] `qwen3:14b` para el veredicto de contradicción.
 - [ ] `extracted_by = llm@<modelo>` en el extractor.
+- [x] **Capa 1 — tolerar notas desordenadas** (decidido 2026-10-02, ver sección abajo).
 - [ ] _(más puntos a definir con el usuario)_
+
+## Calidad de las notas de origen (decidido 2026-10-02)
+
+Muchas notas tienen faltas de ortografía, errores de tipeo y formatos distintos. Medición del
+2026-10-02 sobre `node_embeddings`: **290 pares de entidades casi duplicadas** (trigramas > 0.6,
+mismo tipo) sobre 4.550, ~6 %. Por frecuencia: singular/plural (`herramienta`/`herramientas`),
+mezcla de idiomas (`image`/`imagen`, `model`/`modelo`), variantes de orden
+(`djangorestframeworkdrf`/`drfdjangorestframework`) y, lo menos frecuente, errores de tipeo
+(`coperativa`, `estadisticof`). En las 21 recomendaciones pesó más el **tipo de nota** que la
+ortografía: transcripciones, listas de comandos y cuestionarios no tienen prerrequisitos.
+
+Tres capas propuestas; **al sprint 27 entra solo la capa 1**:
+
+1. **KOS tolera el desorden (sprint 27).**
+   - Clasificar cada nota por tipo antes de extraer (transcripción, apuntes, comandos, checklist,
+     borrador…) y ajustar qué relaciones se buscan por tipo; p. ej., sin `PREREQUISITE_OF` en
+     transcripciones ni listas de comandos. Si el frontmatter declara `tipo:`, se respeta.
+     La lógica vive en el núcleo (ADR-0001): el conector solo aporta el frontmatter como metadato.
+   - Resolución de entidades más tolerante: singular/plural, español/inglés, orden de palabras.
+     Medir contra los 290 pares para no fusionar cosas distintas (`angular5` ≠ `angular6`).
+   - Normalizar el texto solo para el extractor (espacios, mayúsculas sueltas, muletillas de
+     transcripción); la evidencia (`evidence[]`) sigue citando el texto original.
+2. **KOS ayuda a ordenar el vault (después de cerrar v1.0).** Tipo de recomendación
+   "mantenimiento de nota" (ortografía, frontmatter, entidades a unir), aplicada vía
+   `WritingAgent` con `confirm=true` (regla 7). Previsto en doc 11 §4 ("reorganización de
+   Obsidian"). No cuenta para el criterio de v1.0 salvo cambio explícito del criterio.
+3. **Formato hacia adelante (usuario, en paralelo, sin código).** Plantillas de Templater con
+   frontmatter mínimo (`tipo:`, `tema:`) para los tipos de nota frecuentes.
 
 ## Reprocesar el grafo
 
