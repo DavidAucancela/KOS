@@ -30,7 +30,8 @@ ruido: el detector de lagunas mide un artefacto del extractor.
 
 - [ ] Prompt s7/s8 sin plantilla `0.0-1.0`; tratar 0.0 como "ausente" al parsear.
 - [x] Reparar el grafo existente: camino rápido aplicado 2026-10-02 (ver "Reprocesar" abajo).
-- [ ] **Rediseñar la señal de lagunas**: con datos limpios, "baja confianza" casi no deja candidatos.
+- [x] **Rediseñar la señal de lagunas**: "mencionado mucho, sin nota propia" (decidido 2026-10-02,
+      ver sección abajo).
 - [ ] Filtro previo de lagunas: excluir ciclos A↔B, comandos/scripts (`npm …`, `init-db`), palabras
       sueltas en mayúsculas, encabezados/frases de sección.
 - [ ] `evidence[]` en cada recomendación (fuentes del nodo y de sus aristas `PREREQUISITE_OF`).
@@ -39,6 +40,44 @@ ruido: el detector de lagunas mide un artefacto del extractor.
 - [ ] `extracted_by = llm@<modelo>` en el extractor.
 - [x] **Capa 1 — tolerar notas desordenadas** (decidido 2026-10-02, ver sección abajo).
 - [ ] _(más puntos a definir con el usuario)_
+
+## Nueva señal de lagunas (decidido 2026-10-02)
+
+Con el grafo reparado, "nodo `PREREQUISITE_OF` con `confidence < 0.5`" deja 5 candidatos, todos
+ruido. Se reemplaza la señal principal por: **entidad mencionada en muchas notas que no tiene nota
+propia**. Cambia la definición de "laguna" de doc 11 §4/§5: el documento de diseño del sprint 27 lo
+registra como decisión explícita (y doc 11 se actualiza).
+
+Medición 2026-10-02 (entidad no-`Document`, `size(sources) >= 4`, sin nodo `Document` con el mismo
+`canonical_name`): **169 candidatos**. Los primeros: django (34 notas), React (24), Angular (21),
+nmap (15), OWASP (13), Docker Compose (11).
+
+Por qué esta señal:
+- No depende de `PREREQUISITE_OF` (70 ciclos) ni de la `confidence` del LLM: es un conteo
+  determinista sobre el grafo.
+- `evidence[]` natural: las notas que la mencionan.
+- El umbral de menciones filtra las palabras sueltas (`PRIMERO`, `corte`) que casi nunca se repiten.
+- Volumen suficiente para el criterio de ≥1 por semana sin forzarlo.
+- Se refuerza con la capa 1: la unificación de variantes elimina duplicados de la lista
+  (`Postgres`/`PostgreSQL`; `Supabase` y `Django` como `Organization` y como `Technology`).
+
+Ajustes a diseñar:
+- Excluir MOCs/índices (`Universidad MOC`, 193 notas) y nombres demasiado genéricos (`IA`,
+  `seguridad`). Definir cómo se detecta un MOC (nombre, frontmatter, número de enlaces salientes).
+- Priorizar lo reciente: menciones nuevas en las últimas semanas, disparado por `graph.updated`
+  (meta de v1.0: reaccionar a cambios reales, no a un recuento histórico).
+- Tope de 1–3 recomendaciones por semana (la ráfaga de 20 del 14-sep no se revisó).
+- Umbral de menciones (4 en la medición) sin tuning todavía.
+- Futuro (capa 2, fuera del 27): acción "crear nota síntesis" que redacte un borrador a partir de
+  las menciones, vía `WritingAgent` con `confirm=true`.
+
+Descartadas por ahora:
+- **Prerrequisitos de cursos sin nota**: depende de `PREREQUISITE_OF`, hoy lo menos fiable del grafo.
+  Se revisa cuando la extracción esté sana.
+- **Preguntas a `/v1/query` sin evidencia**: buena señal, pero los 597 planes locales son casi todos
+  pruebas de desarrollo. Segunda fuente para cuando haya uso real.
+- La señal actual por baja confianza deja de ser la principal; decidir en el diseño si se retira
+  o queda detrás de la nueva.
 
 ## Calidad de las notas de origen (decidido 2026-10-02)
 
