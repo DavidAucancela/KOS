@@ -41,6 +41,16 @@ def _doc_type(source_id: str, frontmatter: dict[str, object], tags: list[str]) -
     return "content"
 
 
+def _declared_kind(frontmatter: dict[str, object]) -> str | None:
+    """Frontmatter `tipo:` → metadato genérico `declared_kind` (doc 16 §3.2a): el
+    núcleo clasifica la nota sin leer frontmatter de Obsidian (ADR-0001). `plantilla`
+    ya se resuelve como `doc_type = template` y no se repite aquí."""
+    raw = str(frontmatter.get("tipo", "")).strip()
+    if not raw or raw.lower() == "plantilla":
+        return None
+    return raw
+
+
 class ObsidianConnector:
     """Lee notas markdown de un vault. No parsea ni toca bases de datos."""
 
@@ -97,6 +107,7 @@ class ObsidianConnector:
                 "path": ref.source_id,
                 "content_hash": _sha256(text),
                 "doc_type": _doc_type(ref.source_id, frontmatter, tags),
+                "declared_kind": _declared_kind(frontmatter),
             },
             fetched_at=datetime.now(UTC),
         )

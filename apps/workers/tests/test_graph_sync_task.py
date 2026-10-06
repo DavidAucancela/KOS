@@ -590,6 +590,12 @@ async def test_sync_structural_edges_conecta_nota_wikilinks_y_frontmatter(
     monkeypatch.setattr(neo4j_module, "merge_relation", fake_merge_relation)
     monkeypatch.setattr(graph_sync_module, "resolve_note_targets", fake_resolve)
     monkeypatch.setattr(graph_sync_module, "docs_sharing_keywords", fake_siblings)
+    note_kinds: list[dict[str, object]] = []
+
+    async def fake_set_note_kind(driver: object, **kwargs: object) -> None:
+        note_kinds.append(kwargs)
+
+    monkeypatch.setattr(neo4j_module, "set_note_kind", fake_set_note_kind)
 
     document = {
         "connector": "obsidian",
@@ -607,9 +613,12 @@ async def test_sync_structural_edges_conecta_nota_wikilinks_y_frontmatter(
         doc_id=str(doc_id),
         document=document,
         entity_node_ids=["ent-1", "ent-1", "ent-2"],
+        note_kind="comandos",
     )
 
     assert counts == {"wikilink": 1, "note_entity": 2, "shared_tag": 1, "frontmatter": 2}
+    # doc 16 §3.2a: el tipo de nota queda en el nodo `Document`.
+    assert [call["note_kind"] for call in note_kinds] == ["comandos"]
     rel_types = sorted(str(c["relation_type"]) for c in rel_calls)
     assert rel_types == ["AUTHORED_BY", "MENTIONS", "MENTIONS", "MENTIONS", "PART_OF", "RELATED_TO"]
     provenances = {c["extracted_by"] for c in rel_calls}
@@ -774,3 +783,49 @@ async def test_nodo_nuevo_lleva_la_procedencia_del_llm(monkeypatch: pytest.Monke
 
 def test_etiqueta_de_procedencia_incluye_el_modelo() -> None:
     assert graph_sync_module.llm_extracted_by("qwen3:14b") == "llm@qwen3:14b"
+
+
+async def test_extraccion_respeta_la_politica_del_tipo_de_nota() -> None:
+    # doc 16 §3.2a: en una nota de comandos no hay Task ni PREREQUISITE_OF.
+    chunk_id = uuid.uuid4()
+    prompts: list[str] = []
+
+    async def generate_entities(prompt: str) -> str:
+        prompts.append(prompt)
+        return (
+            '[{"name": "npm", "type": "Technology", "confidence": 0.9}, '
+            '{"name": "Node.js", "type": "Technology", "confidence": 0.9}, '
+            '{"name": "init-db", "type": "Task", "confidence": 0.9}]'
+        )
+
+    async def generate_relations(prompt: str) -> str:
+        return (
+            '[{"source": "Node.js", "relation": "PREREQUISITE_OF", "target": "npm"}, '
+            '{"source": "npm", "relation": "DEPENDS_ON", "target": "Node.js"}]'
+        )
+
+    entities, relations = await graph_sync_module._extract_entities_and_relations(
+        [(chunk_id, "Con   Node.js PRIMERO instalado:\nnpm install\nnpm run init-db")],
+        generate_entities=generate_entities,
+        generate_relations=generate_relations,
+        note_kind="comandos",
+    )
+
+    assert {entity.name for entity in entities} == {"npm", "Node.js"}
+    assert [relation.relation for relation in relations] == ["DEPENDS_ON"]
+    # doc 16 §3.2c: el prompt ve el texto normalizado.
+    assert "Con Node.js primero instalado" in prompts[0]
+
+
+async def test_indice_no_llama_al_llm() -> None:
+    async def unreachable(prompt: str) -> str:
+        raise AssertionError("un índice (MOC) no pasa por el extractor")
+
+    entities, relations = await graph_sync_module._extract_entities_and_relations(
+        [(uuid.uuid4(), "- [[Docker]]\n- [[Django]]")],
+        generate_entities=unreachable,
+        generate_relations=unreachable,
+        note_kind="indice",
+    )
+
+    assert (entities, relations) == ([], [])

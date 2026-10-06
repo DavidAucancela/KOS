@@ -46,6 +46,14 @@ from kos_core.storage.postgres import (
     upsert_node_embedding,
 )
 from kos_workers.celery_app import app
+from kos_workers.pipeline.extraction_text import normalize_for_extraction
+from kos_workers.pipeline.note_kind import (
+    APUNTE,
+    allows_entity,
+    allows_relation,
+    classify_note,
+    extraction_policy,
+)
 from kos_workers.pipeline.s7_entities import ENTITIES_SYSTEM, build_entities_prompt
 from kos_workers.pipeline.s7_entities import parse_entities_response as parse_entities
 from kos_workers.pipeline.s8_relations import RELATIONS_SYSTEM, build_relations_prompt
@@ -370,6 +378,7 @@ async def _sync_structural_edges(
     doc_id: str,
     document: dict[str, Any],
     entity_node_ids: list[str],
+    note_kind: str = APUNTE,
 ) -> dict[str, int]:
     """Aristas determinísticas desde la estructura del vault (doc 12 §10.4):
     nodo `Document` por nota + wikilinks + nota↔entidad + tags compartidos +
@@ -384,6 +393,7 @@ async def _sync_structural_edges(
     doc_node_id = await _merge_document_node(
         driver, source_id=source_id, title=title, doc_id=doc_id
     )
+    await neo4j_storage.set_note_kind(driver, node_id=doc_node_id, note_kind=note_kind)
     counts = {"wikilink": 0, "note_entity": 0, "shared_tag": 0, "frontmatter": 0}
 
     # §10.4.3: cada entidad resuelta queda colgada de su nota — lo que saca de
@@ -565,16 +575,30 @@ async def _extract_entities_and_relations(
     *,
     generate_entities: AsyncGenerate,
     generate_relations: AsyncGenerate,
+    note_kind: str = APUNTE,
 ) -> tuple[list[EntityCandidate], list[RelationCandidate]]:
     """s7 → s8 por chunk (doc 12 §5), llamando al LLM directamente (mismo
     estilo que `tasks/enrich.py`) — reemplaza la versión anterior que corría
-    una sola vez sobre el documento completo truncado a 8000 caracteres."""
+    una sola vez sobre el documento completo truncado a 8000 caracteres.
+
+    doc 16 §3.2: el tipo de nota decide qué se extrae (`extraction_policy`) y los
+    prompts reciben el texto normalizado (`normalize_for_extraction`); la
+    evidencia sigue apuntando a los chunks originales."""
+    policy = extraction_policy(note_kind)
+    if not policy.run_llm:
+        return [], []
+    chunks = [
+        (chunk_id, normalize_for_extraction(chunk_text, kind=note_kind))
+        for chunk_id, chunk_text in chunks
+    ]
     all_entities: list[EntityCandidate] = []
     for chunk_id, chunk_text in chunks:
         entities_prompt = build_entities_prompt(chunk_text)
         if entities_prompt is None:
             continue
         for entity in parse_entities(await generate_entities(entities_prompt)):
+            if not allows_entity(policy, entity.type):
+                continue
             all_entities.append(entity.model_copy(update={"chunk_ids": [chunk_id]}))
     entities = _merge_entities_by_canonical_name(all_entities)
 
@@ -587,10 +611,29 @@ async def _extract_entities_and_relations(
         if relations_prompt is None:
             continue
         for relation in parse_relations(await generate_relations(relations_prompt), entity_names):
+            if not allows_relation(policy, relation.relation):
+                continue
             all_relations.append(relation.model_copy(update={"chunk_ids": [chunk_id]}))
     relations = _merge_relations_by_triple(all_relations)
 
     return entities, relations
+
+
+def _classify_document(
+    document: dict[str, Any] | None, title: str, chunks: list[tuple[uuid.UUID, str]]
+) -> str:
+    """Tipo de nota (doc 16 §3.2a) a partir de lo que ya está en Postgres."""
+    if document is None:
+        return APUNTE
+    metadata = document.get("source_metadata") or {}
+    declared = metadata.get("declared_kind")
+    return classify_note(
+        title=title,
+        source_id=str(document.get("source_id") or ""),
+        text="\n".join(chunk_text for _, chunk_text in chunks),
+        link_count=len(document.get("links") or []),
+        declared_kind=str(declared) if declared else None,
+    )
 
 
 async def _sync_graph(
@@ -610,9 +653,13 @@ async def _sync_graph(
         return {"doc_id": str(doc_id), "synced": False}
     _title, chunks = loaded
     document = await get_document(engine, doc_id)
+    note_kind = _classify_document(document, _title, chunks)
 
     entities, relations = await _extract_entities_and_relations(
-        chunks, generate_entities=generate_entities, generate_relations=generate_relations
+        chunks,
+        generate_entities=generate_entities,
+        generate_relations=generate_relations,
+        note_kind=note_kind,
     )
     # s9: boost por alias ya aplicado en _resolve_entity/_boosted_confidence al
     # fusionar con lo existente; aquí solo se normalizan las candidatas nuevas.
@@ -646,6 +693,7 @@ async def _sync_graph(
             doc_id=str(doc_id),
             document=document,
             entity_node_ids=list(node_ids.values()),
+            note_kind=note_kind,
         )
 
     # doc 12 §4: persiste qué nodos salieron de cada chunk — EntityCandidate.chunk_ids
@@ -662,6 +710,7 @@ async def _sync_graph(
     return {
         "doc_id": str(doc_id),
         "synced": True,
+        "note_kind": note_kind,
         "entities": len(normalized),
         "relations": relations_written,
         "structural": structural,

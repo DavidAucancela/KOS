@@ -299,6 +299,16 @@ async def demote_relation(
     return bool(record and record["demoted"])
 
 
+async def set_note_kind(driver: AsyncDriver, *, node_id: str, note_kind: str) -> None:
+    """Guarda el tipo de nota (doc 16 §3.2a) en su nodo `Document`, para auditarlo y
+    para que la señal de lagunas pueda excluir índices."""
+    async with driver.session() as session:
+        await session.run(
+            "MATCH (d:Document {id: $node_id}) SET d.note_kind = $note_kind",
+            {"node_id": node_id, "note_kind": note_kind},
+        )
+
+
 _NODE_FIELDS = (
     "n.id AS id, labels(n)[0] AS node_type, n.canonical_name AS canonical_name, "
     "n.name AS name, n.aliases AS aliases, n.confidence AS confidence, "
