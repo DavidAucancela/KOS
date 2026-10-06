@@ -94,8 +94,14 @@ conocimiento de Obsidian (ADR-0001). Tipos iniciales:
   solo difieren en números.
 - **Medición obligatoria**: etiquetar a mano una muestra de los 290 pares (fusionar / no
   fusionar) y reportar precisión antes y después. Sin esa cifra la pieza no se da por terminada.
-- **Duplicados existentes:** script de fusión con `--dry-run` que lista los pares a fusionar. Se
-  aplica solo tras la revisión del usuario.
+- **Duplicados existentes:** no hace falta un script de fusión: la reconstrucción limpia (§3.7)
+  vuelve a resolver todas las entidades con estas reglas.
+- **Medición 2026-10-06** sobre los 295 pares casi duplicados de ese día: la regla de plural
+  fusiona **59** y, revisados uno por uno, los 59 son la misma entidad (`endpoint`/`endpoints`,
+  `riesgo`/`riesgos`, `transaccion`/`transacciones`…). La regla de números bloquea **40**, casi
+  todos correctamente (`angular1`…`angular7`, `iso27001`/`iso27002`, notas `correcciones` con
+  fecha); el único discutible es `sqlite`/`sqlite3`, que queda separado (lado seguro). Los
+  ~196 pares restantes siguen pasando por el veredicto del LLM.
 
 **c) Texto normalizado solo para el extractor.** Antes de s7/s8 se limpian espacios, palabras
 sueltas en mayúsculas usadas como énfasis ("PRIMERO") y muletillas de transcripción. Los chunks y

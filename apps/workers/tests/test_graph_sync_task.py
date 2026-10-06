@@ -136,7 +136,7 @@ async def test_resolve_entity_similitud_alta_pide_veredicto_y_fusiona(
 
     async def fetch(driver: object, node_type: str, canonical_name: str) -> object:
         calls.append(canonical_name)
-        if canonical_name == "fastapi":  # paso 2: match exacto, no hay
+        if canonical_name != "fastapi-framework":  # paso 2 (exacto y plural): no hay
             return None
         return neo4j_module.NodeRecord(
             {
@@ -183,7 +183,7 @@ async def test_resolve_entity_veredicto_negativo_crea_nodo_nuevo(
     monkeypatch.setattr(graph_sync_module, "similar_nodes", similar)
 
     async def fetch(driver: object, node_type: str, canonical_name: str) -> object:
-        if canonical_name == "fastapi":
+        if canonical_name != "otraentidad":  # exacto y plural: no hay
             return None
         return neo4j_module.NodeRecord(
             {
@@ -829,3 +829,70 @@ async def test_indice_no_llama_al_llm() -> None:
     )
 
     assert (entities, relations) == ([], [])
+
+
+async def test_resolve_entity_fusiona_plural_sin_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+    # doc 16 §3.2b: "Riesgos" encuentra el nodo existente "riesgo" del mismo tipo.
+    async def by_canonical(
+        driver: object, node_type: str, canonical_name: str
+    ) -> neo4j_module.NodeRecord | None:
+        if canonical_name != "riesgo":
+            return None
+        return neo4j_module.NodeRecord(
+            {
+                "id": "node-riesgo",
+                "canonical_name": "riesgo",
+                "name": "riesgo",
+                "aliases": [],
+                "confidence": 0.7,
+                "sources": ["doc-viejo"],
+            }
+        )
+
+    async def no_similar_search(
+        engine: object, vector: list[float], **kwargs: object
+    ) -> list[dict]:
+        raise AssertionError("el plural ya resolvió: no hace falta buscar por similitud")
+
+    monkeypatch.setattr(neo4j_module, "fetch_node_by_canonical_name", by_canonical)
+    monkeypatch.setattr(graph_sync_module, "similar_nodes", no_similar_search)
+    recording = _RecordingMerge()
+    monkeypatch.setattr(neo4j_module, "merge_node", recording)
+    monkeypatch.setattr(graph_sync_module, "upsert_node_embedding", _RecordingUpsertEmbedding())
+
+    await graph_sync_module._resolve_entity(
+        None,
+        _entity("Riesgos", type_="Concept"),
+        doc_id="doc-nuevo",
+        engine=None,
+        embed=_fake_embed,
+        merge_verdict=_no_merge_verdict,
+    )
+
+    assert recording.calls[0]["canonical_name"] == "riesgo"
+    assert "Riesgos" in recording.calls[0]["aliases"]  # type: ignore[operator]
+
+
+async def test_resolve_entity_no_pide_veredicto_entre_versiones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # doc 16 §3.2b: angular6 no se compara con angular5 aunque el ANN los acerque.
+    async def similar(engine: object, vector: list[float], **kwargs: object) -> list[dict]:
+        return [{"canonical_name": "angular5", "score": 0.95}]
+
+    monkeypatch.setattr(neo4j_module, "fetch_node_by_canonical_name", _no_exact_match)
+    monkeypatch.setattr(graph_sync_module, "similar_nodes", similar)
+    recording = _RecordingMerge()
+    monkeypatch.setattr(neo4j_module, "merge_node", recording)
+    monkeypatch.setattr(graph_sync_module, "upsert_node_embedding", _RecordingUpsertEmbedding())
+
+    await graph_sync_module._resolve_entity(
+        None,
+        _entity("Angular6"),
+        doc_id="doc-1",
+        engine=None,
+        embed=_fake_embed,
+        merge_verdict=_no_merge_verdict,
+    )
+
+    assert recording.calls[0]["canonical_name"] == "angular6"  # nodo nuevo, sin fusionar

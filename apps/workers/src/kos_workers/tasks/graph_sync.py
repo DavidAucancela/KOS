@@ -46,6 +46,7 @@ from kos_core.storage.postgres import (
     upsert_node_embedding,
 )
 from kos_workers.celery_app import app
+from kos_workers.pipeline.entity_variants import differs_only_in_digits, plural_variants
 from kos_workers.pipeline.extraction_text import normalize_for_extraction
 from kos_workers.pipeline.note_kind import (
     APUNTE,
@@ -267,7 +268,12 @@ async def _resolve_entity(
     [vector] = await embed([entity.name])
 
     # Paso 2: match exacto por canonical_name + tipo (barato, un solo nodo).
+    # doc 16 §3.2b: singular/plural del mismo tipo cuenta como match exacto.
     exact = await neo4j_storage.fetch_node_by_canonical_name(driver, entity.type, canonical)
+    for variant in [] if exact is not None else plural_variants(canonical):
+        exact = await neo4j_storage.fetch_node_by_canonical_name(driver, entity.type, variant)
+        if exact is not None:
+            break
     if exact is not None:
         node_id = await _merge_with_candidate(
             driver, exact, entity, doc_id=doc_id, extracted_by=extracted_by
@@ -282,6 +288,8 @@ async def _resolve_entity(
         )
         matched = None
         for candidate in candidates:
+            if differs_only_in_digits(canonical, candidate["canonical_name"]):
+                continue  # doc 16 §3.2b: versiones distintas, no se fusionan
             full = await neo4j_storage.fetch_node_by_canonical_name(
                 driver, entity.type, candidate["canonical_name"]
             )
