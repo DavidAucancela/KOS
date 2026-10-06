@@ -1,7 +1,8 @@
 # 16 — Calidad del Recomendador: señal de lagunas, notas desordenadas y medición (Sprint 27)
 
-**Estado:** 🟡 Borrador (2026-10-02). Habilita el Sprint 27 y la segunda ventana de medición de
-v1.0. No se implementa nada de este documento hasta que pase a 🟢.
+**Estado:** 🔵 Aprobado parcialmente (2026-10-06): **§3.1 y §3.2 aprobadas** por el usuario, junto
+con la reconstrucción limpia del grafo (§3.7). §3.3–§3.6 siguen en borrador hasta su revisión. Habilita
+el Sprint 27 y la segunda ventana de medición de v1.0.
 
 **Relación con otros documentos:** corrige y amplía [doc 11](11-recomendador-e-inteligencia-proactiva.md)
 §4 (definición de laguna), §5 (generación) y §10 (qué cuenta como útil); toca el pipeline de
@@ -158,12 +159,28 @@ sin tocar el resto de las tareas. Antes de adoptarlo: medir latencia y memoria e
 usuario con los pares candidatos de una pasada real. Si no es viable, queda `llama3.2` y se
 documenta el motivo.
 
+### 3.7 Re-escaneo completo del vault (aprobado 2026-10-06)
+
+Con §3.1 y §3.2 implementadas, el grafo se reconstruye desde cero en vez de re-extraer encima:
+`backfill_graph_extraction.py` solo suma (MERGE) y nunca borra la basura vieja (`PRIMERO`,
+`init-db`, ciclos).
+
+1. **Ensayo** con ~30 notas (incluidas las de origen de las 21 recomendaciones) y comparación de
+   métricas antes/después: nodos con 0.0, ciclos `PREREQUISITE_OF`, pares casi duplicados y
+   candidatos de laguna. Si no mejoran, se ajusta antes del escaneo completo.
+2. **Respaldo** completo de Postgres y Neo4j, con `make dev` apagado.
+3. **Limpieza** (destructiva; el usuario la confirma explícitamente en el momento): se borran
+   entidades y relaciones extraídas por el LLM. Se conservan los nodos `Document`, las aristas
+   estructurales (wikilinks, tags), las correcciones manuales (`locked`/`rejected`: 4 nodos y 5
+   aristas al 2026-10-06), `memory_items` y el historial de recomendaciones.
+4. **Re-escaneo** de las 762 notas (~70 s por nota, ≈ 15 h) en tandas que se pueden reanudar.
+5. **Verificación** con las métricas del ensayo sobre todo el vault. La fase D de Railway migra
+   después los datos ya limpios.
+
 ## 4. Fuera de alcance
 
 - Capa 2 (recomendaciones de mantenimiento del vault: ortografía, frontmatter, entidades a unir,
   "crear nota síntesis") y capa 3 (plantillas de Templater): después de cerrar v1.0.
-- Re-extracción completa de las 418 notas afectadas (~8 h): opcional, cuando el prompt esté
-  corregido.
 - `KNOWS`/`Person` real, señal por prerrequisitos de cursos y señal por preguntas sin evidencia
   (ver notas del sprint).
 - Despliegue en Railway (fase D): la segunda ventana corre en local.
