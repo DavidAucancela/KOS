@@ -183,6 +183,20 @@ Con §3.1 y §3.2 implementadas, el grafo se reconstruye desde cero en vez de re
 5. **Verificación** con las métricas del ensayo sobre todo el vault. La fase D de Railway migra
    después los datos ya limpios.
 
+### 3.8 Hallazgos del ensayo (2026-10-06)
+
+- **Confianza del LLM sin señal.** Con el prompt nuevo ya no aparece el 0.0, pero `llama3.2`
+  copia el valor del ejemplo (0.8): en la transcripción del Zoom, las 12 entidades salieron con
+  0.8. La confianza que reporta el modelo sigue sin medir nada. No bloquea el plan, porque la
+  señal de lagunas de §3.3 cuenta menciones y no usa esa confianza; no construir nada encima de
+  ella mientras el modelo sea este.
+- **Notas de iCloud sin descargar.** El sync leía como vacías las notas `dataless` y reemplazaba
+  la versión buena. Arreglado en el conector (ver deuda técnica). El re-escaneo de §3.7 no lee el
+  vault (re-extrae desde los chunks de Postgres), así que no lo afecta.
+- **Timeouts de Ollama** (120 s por llamada): cortaron el ensayo. El re-escaneo debe registrar la
+  nota fallida, seguir y permitir reintentar solo las fallidas, en vez de reprocesar el prefijo
+  (trampa de `--limit N` documentada en la deuda técnica).
+
 ## 4. Fuera de alcance
 
 - Capa 2 (recomendaciones de mantenimiento del vault: ortografía, frontmatter, entidades a unir,

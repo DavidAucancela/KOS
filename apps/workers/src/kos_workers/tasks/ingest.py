@@ -15,7 +15,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from kos_connectors.base import Connector, SourceRef
+from kos_connectors.base import Connector, SourceRef, SourceUnavailableError
 from kos_connectors.registry import get_connector
 from kos_core.config import Settings, get_settings
 from kos_core.observability import (
@@ -138,10 +138,14 @@ def sync_source(source_uuid: str, force: bool = False) -> dict[str, int]:
 
     discovered = 0
     queued = 0
+    unavailable = 0
     discovered_ids: set[str] = set()
     for ref in connector.discover():
         discovered += 1
-        discovered_ids.add(ref.source_id)
+        discovered_ids.add(ref.source_id)  # también si no está disponible: no se retira
+        if not ref.available:
+            unavailable += 1
+            continue
         if known.get(ref.source_id) == ref.content_hash:
             continue
         ingest_document.delay(source_uuid, ref.model_dump(mode="json"))
@@ -168,6 +172,7 @@ def sync_source(source_uuid: str, force: bool = False) -> dict[str, int]:
         "queued": queued,
         "skipped": discovered - queued,
         "retired": len(retired),
+        "unavailable": unavailable,
     }
 
 
@@ -181,7 +186,11 @@ def ingest_document(source_uuid: str, ref_payload: dict[str, Any]) -> dict[str, 
         raise ValueError(f"Fuente {source_uuid} no registrada")
 
     connector = _build_connector(source)
-    raw = connector.fetch(ref)
+    try:
+        raw = connector.fetch(ref)
+    except SourceUnavailableError:
+        # Dejó de estar disponible entre discover y fetch: se conserva lo anterior.
+        return {"source_id": ref.source_id, "ingested": False, "reason": "unavailable"}
 
     doc_id = make_doc_id(raw.connector, raw.source_id)
     if raw.raw_bytes is not None:

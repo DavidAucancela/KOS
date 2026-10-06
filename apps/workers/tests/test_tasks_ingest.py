@@ -119,7 +119,13 @@ def test_sync_source_propaga_tombstone_al_grafo(monkeypatch: pytest.MonkeyPatch)
 
     result = ingest_module.sync_source(str(source_uuid))
 
-    assert result == {"discovered": 0, "queued": 0, "skipped": 0, "retired": 1}
+    assert result == {
+        "discovered": 0,
+        "queued": 0,
+        "skipped": 0,
+        "retired": 1,
+        "unavailable": 0,
+    }
     assert [event.doc_id for event in published] == [retired_id]
     assert delayed == [str(retired_id)]
 
@@ -127,3 +133,52 @@ def test_sync_source_propaga_tombstone_al_grafo(monkeypatch: pytest.MonkeyPatch)
 def test_la_task_esta_registrada_con_nombre_de_evento() -> None:
     assert "kos.sync_all_sources" in app.tasks
     assert "kos.graph_retire_document" in app.tasks
+
+
+def test_sync_source_no_reingesta_ni_retira_lo_no_disponible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hallazgo del 2026-10-06 (doc 16): una nota en la nube sin descargar se leía
+    vacía y reemplazaba a la versión buena. Ahora se salta y se conserva."""
+    from kos_connectors.base import SourceRef
+
+    class _FakeConnector:
+        name = "obsidian"
+
+        def discover(self) -> list[SourceRef]:
+            return [
+                SourceRef(source_id="nube.md", uri="nube.md", content_hash="", available=False),
+                SourceRef(source_id="local.md", uri="local.md", content_hash="nuevo"),
+            ]
+
+    async def fake_load_source(source_uuid_arg: uuid.UUID, settings: object) -> dict[str, object]:
+        return {"enabled": True, "connector": "obsidian", "config": {}}
+
+    async def fake_known_hashes(*args: object, **kwargs: object) -> dict[str, str]:
+        return {"nube.md": "bueno", "local.md": "viejo"}
+
+    discovered_for_retire: list[set[str]] = []
+
+    async def fake_retire_missing(
+        source_uuid: uuid.UUID, connector_name: str, discovered_ids: set[str], settings: object
+    ) -> list[uuid.UUID]:
+        discovered_for_retire.append(discovered_ids)
+        return []
+
+    encoladas: list[dict[str, object]] = []
+
+    class _FakeIngest:
+        def delay(self, source_uuid: str, payload: dict[str, object]) -> None:
+            encoladas.append(payload)
+
+    monkeypatch.setattr(ingest_module, "_load_source", fake_load_source)
+    monkeypatch.setattr(ingest_module, "_build_connector", lambda source: _FakeConnector())
+    monkeypatch.setattr(ingest_module, "_known_hashes", fake_known_hashes)
+    monkeypatch.setattr(ingest_module, "_retire_missing", fake_retire_missing)
+    monkeypatch.setattr(ingest_module, "ingest_document", _FakeIngest())
+
+    result = ingest_module.sync_source(str(uuid.uuid4()))
+
+    assert [payload["source_id"] for payload in encoladas] == ["local.md"]
+    assert discovered_for_retire == [{"nube.md", "local.md"}]  # la de la nube no se retira
+    assert result["unavailable"] == 1

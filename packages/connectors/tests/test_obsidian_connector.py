@@ -101,3 +101,30 @@ def test_plantilla_no_se_declara_como_tipo_de_nota(tmp_path: Path) -> None:
     meta = connector.fetch(ref).source_metadata
     assert meta["doc_type"] == "template"
     assert meta["declared_kind"] is None
+
+
+def test_nota_sin_descargar_de_icloud_se_marca_no_disponible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Hallazgo del 2026-10-06: un archivo `dataless` se leía como texto vacío.
+    from kos_connectors.base import SourceUnavailableError
+    from kos_connectors.obsidian import connector as connector_module
+
+    (tmp_path / "Nube.md").write_text("contenido real", encoding="utf-8")
+    (tmp_path / "Local.md").write_text("contenido local", encoding="utf-8")
+    monkeypatch.setattr(connector_module, "_is_dataless", lambda path: path.name == "Nube.md")
+    connector = ObsidianConnector(tmp_path)
+
+    refs = {ref.source_id: ref for ref in connector.discover()}
+    assert refs["Nube.md"].available is False
+    assert refs["Local.md"].available is True
+    with pytest.raises(SourceUnavailableError):
+        connector.fetch(refs["Nube.md"])
+
+
+def test_is_dataless_lee_el_flag_de_macos(tmp_path: Path) -> None:
+    from kos_connectors.obsidian.connector import _is_dataless
+
+    nota = tmp_path / "Local.md"
+    nota.write_text("texto", encoding="utf-8")
+    assert _is_dataless(nota) is False

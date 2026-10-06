@@ -23,6 +23,14 @@ class SourceRef(BaseModel):
     uri: str
     content_hash: str
     extra: dict[str, Any] = Field(default_factory=dict)
+    # La fuente lista el documento pero ahora no puede leer su contenido (p. ej. un
+    # archivo en la nube sin descargar). El sync no lo reingesta ni lo retira: se
+    # conserva lo último que se leyó bien (doc 16, hallazgo del 2026-10-06).
+    available: bool = True
+
+
+class SourceUnavailableError(RuntimeError):
+    """`fetch` no puede leer el contenido real del documento en este momento."""
 
 
 class ChangeEvent(BaseModel):

@@ -3,19 +3,29 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
-from kos_connectors.base import ChangeEvent, SourceRef
+from kos_connectors.base import ChangeEvent, SourceRef, SourceUnavailableError
 from kos_connectors.obsidian.frontmatter import split_frontmatter
 from kos_connectors.obsidian.wikilinks import extract_tags, extract_wikilinks
 from kos_core.config import get_settings
 from kos_core.schemas import RawDocument
 
+# `SF_DATALESS` de macOS (`sys/stat.h`): el archivo existe pero su contenido sigue en
+# iCloud ("Optimizar almacenamiento"). Leerlo devuelve texto vacío, y sincronizarlo
+# así reemplazaba la nota por nada (hallazgo del 2026-10-06, doc 16).
+SF_DATALESS = 0x40000000
+
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _is_dataless(path: Path) -> bool:
+    return bool(getattr(os.stat(path), "st_flags", 0) & SF_DATALESS)
 
 
 def _frontmatter_tags(frontmatter: dict[str, object]) -> list[str]:
@@ -78,6 +88,11 @@ class ObsidianConnector:
             relative = path.relative_to(vault)
             if any(part.startswith(".") for part in relative.parts):
                 continue  # .obsidian, .trash y similares
+            if _is_dataless(path):
+                yield SourceRef(
+                    source_id=relative.as_posix(), uri=str(path), content_hash="", available=False
+                )
+                continue
             text = path.read_text(encoding="utf-8")
             yield SourceRef(
                 source_id=relative.as_posix(),
@@ -92,6 +107,8 @@ class ObsidianConnector:
         entre discover y fetch).
         """
         path = self.vault_path / ref.source_id
+        if _is_dataless(path):
+            raise SourceUnavailableError(f"Nota sin descargar de iCloud: {ref.source_id}")
         text = path.read_text(encoding="utf-8")
         frontmatter, body = split_frontmatter(text)
         tags = list(dict.fromkeys([*_frontmatter_tags(frontmatter), *extract_tags(body)]))
