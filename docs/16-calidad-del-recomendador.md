@@ -197,6 +197,33 @@ Con §3.1 y §3.2 implementadas, el grafo se reconstruye desde cero en vez de re
   nota fallida, seguir y permitir reintentar solo las fallidas, en vez de reprocesar el prefijo
   (trampa de `--limit N` documentada en la deuda técnica).
 
+### 3.9 Resultado del ensayo (2026-10-06)
+
+Extracción nueva (§3.1 + §3.2, con tope de 1.024 tokens por respuesta) sobre 30 notas: las 10 de
+origen de las 21 recomendaciones y 20 al azar, en modo lectura (sin escribir en el grafo),
+comparada con lo que esas notas aportan hoy al grafo. 28 notas comparables (2 sin chunks).
+
+| Métrica | Grafo actual | Extracción nueva |
+|---|---|---|
+| Entidades | 296 | 180 |
+| Aristas `PREREQUISITE_OF` | 127 | 12 |
+| Ciclos A↔B | 14 | 1 |
+| Entidades con 0.0 sembrado | 96 | 0 |
+| Notas fallidas | — | 0 de 28 (con el tope de tokens; sin él, el modelo entraba en bucle) |
+
+- Desaparecen las entidades basura de las 21 (`PRIMERO`, `captura de ese momento`,
+  `init-db`…); la transcripción del Zoom pasa de 14 prerrequisitos a 0.
+- Tiempo de extracción: media 22 s por nota, mediana 18 s, máximo 110 s. Sin contar resolución
+  de entidades ni relaciones cross-documento; la estimación de ~15 h para el vault sigue siendo
+  razonable.
+- **Ruido que sigue:** el LLM extrae como entidad el nombre de un MOC enlazado (`Universidad MOC`
+  aparece en 6 de las 20 notas al azar). Ya está cubierto por la arista estructural del wikilink;
+  candidato a filtro: descartar entidades cuyo nombre coincide con un wikilink de la misma nota.
+  También quedan entidades raras sueltas (`Padre Entonces`, `Joffrey`), que con una sola mención
+  no llegan a la señal de lagunas (umbral de 4 notas).
+- Una enumeración todavía se lee a veces como prerrequisitos ("No supervisado": 5 aristas,
+  1 ciclo), aunque mucho menos que antes.
+
 ## 4. Fuera de alcance
 
 - Capa 2 (recomendaciones de mantenimiento del vault: ortografía, frontmatter, entidades a unir,
