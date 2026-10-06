@@ -10,13 +10,12 @@ import httpx
 from kos_core.config import Settings, get_settings
 from kos_core.observability import get_tracer, llm_tokens_total
 
-_DEFAULT_TIMEOUT = 120.0
-"""Timeout del cliente HTTP cuando el caller no pasa `timeout` explícito a
-`generate()`/`embed()` (auditoría de cierre v0.5, 2026-08-16: antes era el
-único timeout posible, desacoplado de `Constraints.timeout_s`). Los agentes
-que reciben un `AgentRequest.constraints` pasan `timeout_s` para que la
-llamada real respete el presupuesto declarado del plan en vez de poder tardar
-hasta acá."""
+# Timeout del cliente HTTP cuando el caller no pasa `timeout` explícito a
+# `generate()`/`embed()`: `Settings.ollama_timeout_seconds` (120 s por defecto,
+# configurable desde doc 16 §3.7; auditoría de cierre v0.5, 2026-08-16: antes era
+# el único timeout posible, desacoplado de `Constraints.timeout_s`). Los agentes
+# que reciben un `AgentRequest.constraints` pasan `timeout_s` para que la llamada
+# real respete el presupuesto declarado del plan en vez de poder tardar hasta acá.
 _tracer = get_tracer("kos-llm")
 
 
@@ -38,7 +37,7 @@ class OllamaEmbeddingClient:
         settings = settings or get_settings()
         self.model = settings.ollama_embedding_model
         self._client = client or httpx.AsyncClient(
-            base_url=settings.ollama_base_url, timeout=_DEFAULT_TIMEOUT
+            base_url=settings.ollama_base_url, timeout=settings.ollama_timeout_seconds
         )
 
     async def embed(
@@ -69,7 +68,7 @@ class OllamaLLMClient:
         settings = settings or get_settings()
         self.model = settings.ollama_llm_model
         self._client = client or httpx.AsyncClient(
-            base_url=settings.ollama_base_url, timeout=_DEFAULT_TIMEOUT
+            base_url=settings.ollama_base_url, timeout=settings.ollama_timeout_seconds
         )
 
     async def generate(
