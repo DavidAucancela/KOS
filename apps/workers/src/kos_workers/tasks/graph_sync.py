@@ -78,6 +78,16 @@ COOCCURRENCE_MAX_PAIRS = 200
 # de siquiera llegar al veredicto.
 SIMILARITY_CANDIDATE_FLOOR = 0.75
 
+# doc 16 §3.1: procedencia de lo que extrae el LLM. `_async_graph_sync` la
+# completa con el modelo real (`llm@llama3.2:latest`); este es el valor de las
+# llamadas que no lo informan (tests, scripts).
+LLM_EXTRACTED_BY = "llm"
+
+# doc 16 §3.1: relaciones con dirección significativa. Si la inversa ya existe,
+# ninguna de las dos se sostiene y ambas pasan a `RELATED_TO`.
+DIRECTIONAL_RELATIONS = frozenset({"PREREQUISITE_OF"})
+CYCLE_FALLBACK_RELATION = "RELATED_TO"
+
 AsyncGenerate = Callable[[str], Awaitable[str]]
 AsyncEmbed = Callable[[list[str]], Awaitable[list[list[float]]]]
 MergeVerdict = Callable[[str, str], Awaitable[bool]]
@@ -124,6 +134,48 @@ async def _default_merge_verdict(generate: AsyncGenerate, name_a: str, name_b: s
         return False  # ambiguo → no fusionar (más seguro que un merge incorrecto)
 
 
+def llm_extracted_by(model: str) -> str:
+    """Etiqueta `extracted_by` de lo que extrae el LLM (doc 16 §3.1)."""
+    return f"{LLM_EXTRACTED_BY}@{model}"
+
+
+async def merge_llm_relation(
+    driver: Any,
+    *,
+    source_id: str,
+    relation_type: str,
+    target_id: str,
+    confidence: float,
+    sources: list[str],
+    source_confidences: list[float] | None,
+    extracted_by: str,
+) -> str:
+    """Escribe una relación propuesta por el LLM aplicando la regla de ciclos de
+    doc 16 §3.1. Devuelve el tipo con el que quedó escrita."""
+    if relation_type in DIRECTIONAL_RELATIONS and await neo4j_storage.relation_exists(
+        driver, source_id=target_id, relation_type=relation_type, target_id=source_id
+    ):
+        await neo4j_storage.demote_relation(
+            driver,
+            source_id=target_id,
+            relation_type=relation_type,
+            target_id=source_id,
+            new_type=CYCLE_FALLBACK_RELATION,
+        )
+        relation_type = CYCLE_FALLBACK_RELATION
+    await neo4j_storage.merge_relation(
+        driver,
+        source_id=source_id,
+        relation_type=relation_type,
+        target_id=target_id,
+        confidence=confidence,
+        sources=sources,
+        source_confidences=source_confidences,
+        extracted_by=extracted_by,
+    )
+    return relation_type
+
+
 def _merge_sources(existing: list[str] | None, doc_id: str) -> list[str]:
     return sorted({*(existing or []), doc_id})
 
@@ -162,7 +214,12 @@ def _boosted_confidence(existing: float | None, entity: EntityCandidate) -> floa
 
 
 async def _merge_with_candidate(
-    driver: Any, candidate: dict[str, Any], entity: EntityCandidate, *, doc_id: str
+    driver: Any,
+    candidate: dict[str, Any],
+    entity: EntityCandidate,
+    *,
+    doc_id: str,
+    extracted_by: str = LLM_EXTRACTED_BY,
 ) -> str:
     return await neo4j_storage.merge_node(
         driver,
@@ -179,6 +236,7 @@ async def _merge_with_candidate(
             doc_id,
             entity.confidence,
         ),
+        extracted_by=extracted_by,
     )
 
 
@@ -190,6 +248,7 @@ async def _resolve_entity(
     engine: AsyncEngine,
     embed: AsyncEmbed,
     merge_verdict: MergeVerdict,
+    extracted_by: str = LLM_EXTRACTED_BY,
 ) -> str:
     """Entity resolution (doc 05 §4, doc 12 §3). Paso 2 (match exacto) sigue
     igual; paso 3 (similitud) ahora es una búsqueda ANN indexada contra
@@ -202,7 +261,9 @@ async def _resolve_entity(
     # Paso 2: match exacto por canonical_name + tipo (barato, un solo nodo).
     exact = await neo4j_storage.fetch_node_by_canonical_name(driver, entity.type, canonical)
     if exact is not None:
-        node_id = await _merge_with_candidate(driver, exact, entity, doc_id=doc_id)
+        node_id = await _merge_with_candidate(
+            driver, exact, entity, doc_id=doc_id, extracted_by=extracted_by
+        )
     else:
         # Paso 3: candidatos por ANN (banda amplia) → veredicto del LLM decide.
         # `node_embeddings` solo indexa canonical_name/embedding — el nodo
@@ -224,7 +285,9 @@ async def _resolve_entity(
                 break
 
         if matched is not None:
-            node_id = await _merge_with_candidate(driver, matched, entity, doc_id=doc_id)
+            node_id = await _merge_with_candidate(
+                driver, matched, entity, doc_id=doc_id, extracted_by=extracted_by
+            )
         else:
             # Paso 4: sin match — nodo nuevo con la evidencia de este documento.
             node_id = await neo4j_storage.merge_node(
@@ -236,6 +299,7 @@ async def _resolve_entity(
                 confidence=entity.confidence,
                 sources=[doc_id],
                 source_confidences=[entity.confidence],
+                extracted_by=extracted_by,
             )
 
     await upsert_node_embedding(
@@ -249,7 +313,12 @@ async def _resolve_entity(
 
 
 async def _sync_relations(
-    driver: Any, relations: list[RelationCandidate], node_ids: dict[str, str], doc_id: str
+    driver: Any,
+    relations: list[RelationCandidate],
+    node_ids: dict[str, str],
+    doc_id: str,
+    *,
+    extracted_by: str = LLM_EXTRACTED_BY,
 ) -> int:
     written = 0
     for relation in relations:
@@ -257,7 +326,7 @@ async def _sync_relations(
         target_id = node_ids.get(canonicalize(relation.target))
         if source_id is None or target_id is None:
             continue  # defensivo: s8 ya restringe a entidades conocidas
-        await neo4j_storage.merge_relation(
+        await merge_llm_relation(
             driver,
             source_id=source_id,
             relation_type=relation.relation,
@@ -265,6 +334,7 @@ async def _sync_relations(
             confidence=relation.confidence,
             sources=[doc_id],
             source_confidences=[relation.confidence],
+            extracted_by=extracted_by,
         )
         written += 1
     return written
@@ -532,6 +602,7 @@ async def _sync_graph(
     generate_relations: AsyncGenerate,
     embed: AsyncEmbed,
     merge_verdict: MergeVerdict,
+    extracted_by: str = LLM_EXTRACTED_BY,
 ) -> dict[str, Any]:
     """Núcleo testeable con fakes (engine/driver/LLM inyectados)."""
     loaded = await _load_document_chunks(engine, doc_id)
@@ -558,9 +629,12 @@ async def _sync_graph(
             engine=engine,
             embed=embed,
             merge_verdict=merge_verdict,
+            extracted_by=extracted_by,
         )
 
-    relations_written = await _sync_relations(driver, relations, node_ids, str(doc_id))
+    relations_written = await _sync_relations(
+        driver, relations, node_ids, str(doc_id), extracted_by=extracted_by
+    )
 
     # doc 12 §10.4: aristas determinísticas desde la estructura del vault — la
     # fuente primaria de conectividad; la extracción LLM (arriba) es refuerzo.
@@ -624,6 +698,7 @@ async def _async_graph_sync(doc_id: uuid.UUID) -> dict[str, Any]:
             generate_relations=generate_relations,
             embed=embed,
             merge_verdict=merge_verdict,
+            extracted_by=llm_extracted_by(settings.ollama_llm_model),
         )
     finally:
         await llm.aclose()

@@ -648,3 +648,129 @@ async def test_sync_cooccurrence_relations_escribe_related_to_con_confianza_por_
     assert rel_calls[0]["confidence"] == 0.4  # 3 chunks → piso
     assert rel_calls[1]["confidence"] == 0.7  # 9 chunks → 0.4 + 0.05*6
     assert all(c["extracted_by"] == "cooccurrence" for c in rel_calls)
+
+
+class _RecordingRelationStore:
+    """Fakes de `relation_exists`/`demote_relation`/`merge_relation` (doc 16 §3.1)."""
+
+    def __init__(self, existing: set[tuple[str, str, str]]) -> None:
+        self.existing = existing
+        self.demoted: list[dict[str, object]] = []
+        self.merged: list[dict[str, object]] = []
+
+    async def relation_exists(self, driver: object, **kwargs: str) -> bool:
+        return (kwargs["source_id"], kwargs["relation_type"], kwargs["target_id"]) in self.existing
+
+    async def demote_relation(self, driver: object, **kwargs: object) -> bool:
+        self.demoted.append(kwargs)
+        return True
+
+    async def merge_relation(self, driver: object, **kwargs: object) -> None:
+        self.merged.append(kwargs)
+
+
+def _patch_relation_store(monkeypatch: pytest.MonkeyPatch, store: _RecordingRelationStore) -> None:
+    monkeypatch.setattr(neo4j_module, "relation_exists", store.relation_exists)
+    monkeypatch.setattr(neo4j_module, "demote_relation", store.demote_relation)
+    monkeypatch.setattr(neo4j_module, "merge_relation", store.merge_relation)
+
+
+async def test_prerequisito_con_inversa_existente_se_degrada(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _RecordingRelationStore({("b", "PREREQUISITE_OF", "a")})
+    _patch_relation_store(monkeypatch, store)
+
+    written = await graph_sync_module.merge_llm_relation(
+        None,
+        source_id="a",
+        relation_type="PREREQUISITE_OF",
+        target_id="b",
+        confidence=0.7,
+        sources=["doc-1"],
+        source_confidences=[0.7],
+        extracted_by="llm@test",
+    )
+
+    assert written == "RELATED_TO"
+    assert store.demoted == [
+        {
+            "source_id": "b",
+            "relation_type": "PREREQUISITE_OF",
+            "target_id": "a",
+            "new_type": "RELATED_TO",
+        }
+    ]
+    assert store.merged[0]["relation_type"] == "RELATED_TO"
+    assert store.merged[0]["extracted_by"] == "llm@test"
+
+
+async def test_prerequisito_sin_inversa_se_escribe_tal_cual(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _RecordingRelationStore(set())
+    _patch_relation_store(monkeypatch, store)
+
+    written = await graph_sync_module.merge_llm_relation(
+        None,
+        source_id="a",
+        relation_type="PREREQUISITE_OF",
+        target_id="b",
+        confidence=0.7,
+        sources=["doc-1"],
+        source_confidences=[0.7],
+        extracted_by="llm@test",
+    )
+
+    assert written == "PREREQUISITE_OF"
+    assert store.demoted == []
+
+
+async def test_relacion_no_direccional_no_consulta_la_inversa(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _RecordingRelationStore(set())
+
+    async def unreachable(driver: object, **kwargs: str) -> bool:
+        raise AssertionError("USES no tiene regla de ciclos")
+
+    _patch_relation_store(monkeypatch, store)
+    monkeypatch.setattr(neo4j_module, "relation_exists", unreachable)
+
+    written = await graph_sync_module.merge_llm_relation(
+        None,
+        source_id="a",
+        relation_type="USES",
+        target_id="b",
+        confidence=0.7,
+        sources=["doc-1"],
+        source_confidences=None,
+        extracted_by="llm@test",
+    )
+
+    assert written == "USES"
+
+
+async def test_nodo_nuevo_lleva_la_procedencia_del_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+    # doc 16 §3.1: antes quedaba el default `parser@v1` de merge_node.
+    monkeypatch.setattr(neo4j_module, "fetch_node_by_canonical_name", _no_exact_match)
+    monkeypatch.setattr(graph_sync_module, "similar_nodes", _no_similar)
+    recording = _RecordingMerge()
+    monkeypatch.setattr(neo4j_module, "merge_node", recording)
+    monkeypatch.setattr(graph_sync_module, "upsert_node_embedding", _RecordingUpsertEmbedding())
+
+    await graph_sync_module._resolve_entity(
+        None,
+        _entity("FastAPI"),
+        doc_id="doc-1",
+        engine=None,
+        embed=_fake_embed,
+        merge_verdict=_no_merge_verdict,
+        extracted_by="llm@llama3.2:latest",
+    )
+
+    assert recording.calls[0]["extracted_by"] == "llm@llama3.2:latest"
+
+
+def test_etiqueta_de_procedencia_incluye_el_modelo() -> None:
+    assert graph_sync_module.llm_extracted_by("qwen3:14b") == "llm@qwen3:14b"

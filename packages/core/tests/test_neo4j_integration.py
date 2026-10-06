@@ -613,3 +613,97 @@ async def test_retire_document_borra_huerfanos_y_protege_lo_locked() -> None:
     finally:
         await _cleanup(driver, canonicals)
         await driver.close()
+
+
+async def test_demote_relation_degrada_prerequisito_y_respeta_locked() -> None:
+    """doc 16 §3.1: un PREREQUISITE_OF en ambos sentidos pasa a RELATED_TO."""
+    settings = get_settings()
+    driver = neo4j_storage.create_driver(settings)
+    canonical_a = f"test-source-{uuid.uuid4().hex[:8]}"
+    canonical_b = f"test-target-{uuid.uuid4().hex[:8]}"
+    try:
+        ids = []
+        for canonical in (canonical_a, canonical_b):
+            ids.append(
+                await neo4j_storage.merge_node(
+                    driver,
+                    node_type=_NODE_TYPE,
+                    canonical_name=canonical,
+                    name=canonical,
+                    aliases=[],
+                    confidence=0.9,
+                    sources=["doc-a"],
+                )
+            )
+        a_id, b_id = ids
+        await neo4j_storage.merge_relation(
+            driver,
+            source_id=b_id,
+            relation_type="PREREQUISITE_OF",
+            target_id=a_id,
+            confidence=0.6,
+            sources=["doc-a"],
+            source_confidences=[0.6],
+            extracted_by="llm@test",
+        )
+
+        assert await neo4j_storage.relation_exists(
+            driver, source_id=b_id, relation_type="PREREQUISITE_OF", target_id=a_id
+        )
+        assert not await neo4j_storage.relation_exists(
+            driver, source_id=a_id, relation_type="PREREQUISITE_OF", target_id=b_id
+        )
+
+        demoted = await neo4j_storage.demote_relation(
+            driver,
+            source_id=b_id,
+            relation_type="PREREQUISITE_OF",
+            target_id=a_id,
+            new_type="RELATED_TO",
+        )
+        assert demoted
+
+        async with driver.session() as session:
+            result = await session.run(
+                "MATCH (b {id: $b})-[r]->(a {id: $a}) "
+                "RETURN type(r) AS type, r.confidence AS confidence, "
+                "r.sources AS sources, r.extracted_by AS extracted_by",
+                {"a": a_id, "b": b_id},
+            )
+            rows = [dict(record) async for record in result]
+        assert rows == [
+            {
+                "type": "RELATED_TO",
+                "confidence": 0.6,
+                "sources": ["doc-a"],
+                "extracted_by": "llm@test",
+            }
+        ]
+
+        # Una arista corregida a mano (locked) no se degrada.
+        await neo4j_storage.merge_relation(
+            driver,
+            source_id=a_id,
+            relation_type="PREREQUISITE_OF",
+            target_id=b_id,
+            confidence=0.9,
+            sources=["doc-a"],
+        )
+        async with driver.session() as session:
+            await session.run(
+                "MATCH (a {id: $a})-[r:PREREQUISITE_OF]->(b {id: $b}) SET r.locked = true",
+                {"a": a_id, "b": b_id},
+            )
+        assert not await neo4j_storage.demote_relation(
+            driver,
+            source_id=a_id,
+            relation_type="PREREQUISITE_OF",
+            target_id=b_id,
+            new_type="RELATED_TO",
+        )
+        assert await neo4j_storage.relation_exists(
+            driver, source_id=a_id, relation_type="PREREQUISITE_OF", target_id=b_id
+        )
+    finally:
+        await _cleanup(driver, [canonical_a, canonical_b])
+        await driver.close()

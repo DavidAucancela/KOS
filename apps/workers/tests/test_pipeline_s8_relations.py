@@ -1,7 +1,11 @@
 import uuid
 
 from kos_core.schemas import EntityCandidate, ParsedDocument
-from kos_workers.pipeline.s8_relations import build_relations_prompt, make_relations_stage
+from kos_workers.pipeline.s8_relations import (
+    build_relations_prompt,
+    make_relations_stage,
+    parse_relations_response,
+)
 
 
 def _doc(body: str | None, entities: list[EntityCandidate] | None = None) -> ParsedDocument:
@@ -66,3 +70,16 @@ def test_no_muta_la_entrada() -> None:
 def test_build_prompt_none_con_menos_de_dos_entidades() -> None:
     assert build_relations_prompt("hola", ["FastAPI"]) is None
     assert build_relations_prompt("hola", ["FastAPI", "Docker"]) is not None
+
+
+def test_confidence_cero_se_trata_como_ausente() -> None:
+    # doc 16 §3.1: mismo criterio que s7.
+    respuesta = '[{"source": "FastAPI", "relation": "USES", "target": "Pydantic", "confidence": 0}]'
+    [relacion] = parse_relations_response(respuesta, ["FastAPI", "Pydantic"])
+    assert relacion.confidence == 0.5
+
+
+def test_prompt_no_usa_la_plantilla_ambigua() -> None:
+    prompt = build_relations_prompt("FastAPI usa Pydantic.", ["FastAPI", "Pydantic"])
+    assert prompt is not None
+    assert "0.0-1.0" not in prompt

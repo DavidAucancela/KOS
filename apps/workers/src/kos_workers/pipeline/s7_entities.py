@@ -20,7 +20,11 @@ from pydantic import ValidationError
 
 from kos_core.ontology import is_valid_node_type
 from kos_core.schemas import EntityCandidate, ParsedDocument
-from kos_workers.pipeline._json_utils import strip_code_fence
+from kos_workers.pipeline._json_utils import (
+    CONFIDENCE_SCALE_HINT,
+    drop_placeholder_confidence,
+    strip_code_fence,
+)
 from kos_workers.pipeline.base import Stage
 
 DEFAULT_MAX_CHARS = 2000
@@ -44,7 +48,8 @@ def build_entities_prompt(body: str, *, max_chars: int = DEFAULT_MAX_CHARS) -> s
     return (
         "Extrae las entidades mencionadas en el siguiente documento. Tipos válidos: "
         f"{_NODE_TYPES_HINT}. Devuelve SOLO un JSON de la forma "
-        '[{"name": "...", "type": "...", "aliases": [], "confidence": 0.0-1.0}]. '
+        '[{"name": "...", "type": "...", "aliases": [], "confidence": 0.8}]. '
+        f"{CONFIDENCE_SCALE_HINT} "
         "Si no hay ninguna entidad clara, devuelve [].\n\n"
         f"---\n{context}\n---"
     )
@@ -64,7 +69,7 @@ def parse_entities_response(raw_json: str) -> list[EntityCandidate]:
         if not isinstance(item, dict) or not is_valid_node_type(str(item.get("type", ""))):
             continue
         try:
-            candidates.append(EntityCandidate.model_validate(item))
+            candidates.append(EntityCandidate.model_validate(drop_placeholder_confidence(item)))
         except ValidationError:
             continue
     return candidates
