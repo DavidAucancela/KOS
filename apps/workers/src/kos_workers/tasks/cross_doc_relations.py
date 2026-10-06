@@ -33,6 +33,7 @@ from kos_core.storage import postgres as postgres_storage
 from kos_core.storage import search as search_storage
 from kos_core.storage.postgres import create_engine
 from kos_workers.celery_app import app
+from kos_workers.pipeline._json_utils import EXTRACTION_MAX_TOKENS
 from kos_workers.pipeline.s8_relations import RELATIONS_SYSTEM, build_relations_prompt
 from kos_workers.pipeline.s8_relations import parse_relations_response as parse_relations
 from kos_workers.tasks.graph_sync import LLM_EXTRACTED_BY, llm_extracted_by, merge_llm_relation
@@ -130,7 +131,7 @@ async def _async_discover_cross_document_relations(
     llm = OllamaLLMClient(settings)
 
     async def generate(prompt: str) -> str:
-        return await llm.generate(prompt, system=RELATIONS_SYSTEM)
+        return await llm.generate(prompt, system=RELATIONS_SYSTEM, max_tokens=EXTRACTION_MAX_TOKENS)
 
     try:
         checked = 0

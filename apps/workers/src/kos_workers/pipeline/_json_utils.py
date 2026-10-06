@@ -17,6 +17,13 @@ CONFIDENCE_SCALE_HINT = (
 )
 
 
+# Tope de tokens de una respuesta de s7/s8 (doc 16 §3.8): sin tope, el modelo local
+# a veces entra en bucle y genera miles de tokens hasta el timeout. Una lista de
+# entidades o relaciones de un chunk cabe de sobra; una respuesta cortada no parsea
+# y ese chunk queda sin extracción, que es mejor que bloquear la nota entera.
+EXTRACTION_MAX_TOKENS = 1024
+
+
 def drop_placeholder_confidence(item: dict[str, Any]) -> dict[str, Any]:
     """Un `confidence` exactamente 0 se trata como valor ausente (doc 16 §3.1).
 
@@ -29,4 +36,9 @@ def drop_placeholder_confidence(item: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
-__all__ = ["CONFIDENCE_SCALE_HINT", "drop_placeholder_confidence", "strip_code_fence"]
+__all__ = [
+    "CONFIDENCE_SCALE_HINT",
+    "EXTRACTION_MAX_TOKENS",
+    "drop_placeholder_confidence",
+    "strip_code_fence",
+]

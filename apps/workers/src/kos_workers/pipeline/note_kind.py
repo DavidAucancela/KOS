@@ -48,6 +48,7 @@ _DECLARED_ALIASES = {
 # Umbrales del primer corte (sin tuning todavía, doc 16 §3.2a).
 INDEX_MIN_LINKS = 8
 INDEX_LINKS_PER_LINE = 0.5
+INDEX_NAMED_MIN_LINKS = 3
 COMMANDS_MIN_LINES = 3
 COMMANDS_LINE_RATIO = 0.4
 CHECKLIST_LINE_RATIO = 0.5
@@ -156,7 +157,10 @@ def classify_note(
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     n_lines = max(1, len(lines))
 
-    if {"moc", "index"} & tokens or (
+    # "index" en el nombre solo cuenta si la nota de verdad enlaza a otras: hay notas
+    # llamadas `Index.md` que son listas de comandos sin un solo enlace.
+    named_index = "moc" in tokens or ("index" in tokens and link_count >= INDEX_NAMED_MIN_LINKS)
+    if named_index or (
         link_count >= INDEX_MIN_LINKS and link_count / n_lines >= INDEX_LINKS_PER_LINE
     ):
         return INDICE

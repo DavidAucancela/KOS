@@ -89,3 +89,13 @@ def test_politicas_por_tipo() -> None:
     assert allows_entity(extraction_policy(COMANDOS), "Technology")
     assert not extraction_policy(INDICE).run_llm
     assert extraction_policy("desconocido") == extraction_policy(APUNTE)
+
+
+def test_nota_llamada_index_sin_enlaces_no_es_indice() -> None:
+    texto = "- npm install\n- npm run check-env\n- npm run init-db"
+    assert classify_note(
+        title="comandos", source_id="Work/X/Index.md", text=texto, link_count=0
+    ) == (COMANDOS)
+    assert classify_note(
+        title="Index", source_id="Index.md", text="[[A]] [[B]] [[C]]", link_count=3
+    ) == (INDICE)

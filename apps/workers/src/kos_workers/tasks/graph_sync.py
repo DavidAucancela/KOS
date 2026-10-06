@@ -46,6 +46,7 @@ from kos_core.storage.postgres import (
     upsert_node_embedding,
 )
 from kos_workers.celery_app import app
+from kos_workers.pipeline._json_utils import EXTRACTION_MAX_TOKENS
 from kos_workers.pipeline.entity_variants import differs_only_in_digits, plural_variants
 from kos_workers.pipeline.extraction_text import normalize_for_extraction
 from kos_workers.pipeline.note_kind import (
@@ -735,10 +736,10 @@ async def _async_graph_sync(doc_id: uuid.UUID) -> dict[str, Any]:
     driver = neo4j_storage.create_driver(settings)
 
     async def generate_entities(prompt: str) -> str:
-        return await llm.generate(prompt, system=ENTITIES_SYSTEM)
+        return await llm.generate(prompt, system=ENTITIES_SYSTEM, max_tokens=EXTRACTION_MAX_TOKENS)
 
     async def generate_relations(prompt: str) -> str:
-        return await llm.generate(prompt, system=RELATIONS_SYSTEM)
+        return await llm.generate(prompt, system=RELATIONS_SYSTEM, max_tokens=EXTRACTION_MAX_TOKENS)
 
     async def embed(texts: list[str]) -> list[list[float]]:
         return await embedder.embed(texts)
