@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GraphPage } from "../src/features/graph/GraphPage";
@@ -70,7 +70,9 @@ describe("GraphPage", () => {
   it("arranca en vista de grafo (SVG) y el botón Tabla cambia a la tabla", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue(jsonResponse({ template: "subgraph", nodes: [node()], relations: [] })),
+      vi
+        .fn()
+        .mockResolvedValue(jsonResponse({ template: "subgraph", nodes: [node()], relations: [] })),
     );
 
     render(<GraphPage />);
@@ -177,6 +179,65 @@ describe("GraphPage", () => {
     const pathCall = fetchMock.mock.calls.find((c) => String(c[0]).startsWith("/v1/graph/path"));
     expect(pathCall?.[0]).toContain("from_id=node-1");
     expect(pathCall?.[0]).toContain("to_id=node-2");
+  });
+
+  it("vista Comunidades: pide el mapa, muestra el detalle y abre un grupo con su ruta", async () => {
+    const members = [
+      node({ id: "a0", canonical_name: "django" }),
+      node({ id: "a1", canonical_name: "react" }),
+    ];
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { template?: string };
+      if (body.template === "communities") {
+        return jsonResponse({
+          template: "communities",
+          communities: [
+            {
+              id: "a0",
+              size: 40,
+              top_nodes: [node({ id: "a0", name: "Django" }), node({ id: "a1", name: "React" })],
+              type_counts: { Technology: 30, Concept: 10 },
+            },
+          ],
+          community_links: [],
+          unclustered: 3,
+          computed_at: null,
+        });
+      }
+      if (body.template === "community_members") {
+        return jsonResponse({ template: "community_members", nodes: members, relations: [] });
+      }
+      return jsonResponse({ template: "subgraph", nodes: [node()], relations: [] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<GraphPage />);
+    await screen.findByText("docker");
+
+    fireEvent.click(screen.getByRole("button", { name: "Comunidades" }));
+    expect(await screen.findByText(/1 grupos · 3 nodos sin grupo/)).toBeInTheDocument();
+
+    const group = screen.getByRole("button", { name: /Grupo de 40 nodos: Django, React/ });
+    fireEvent.pointerEnter(group);
+    expect(screen.getByText("Technology 30")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Abrir grupo" })).toBeInTheDocument();
+
+    fireEvent.click(group);
+    expect(await screen.findByText("react")).toBeInTheDocument();
+    expect(screen.getByText(/Django, React \(2 de 40 nodos\)/)).toBeInTheDocument();
+    const membersCall = fetchMock.mock.calls.find((c) =>
+      String(c[1]?.body).includes("community_members"),
+    );
+    expect(JSON.parse(String(membersCall?.[1]?.body))).toMatchObject({ node_id: "a0", limit: 200 });
+
+    const breadcrumb = screen.getByRole("navigation", { name: "Ruta" });
+    fireEvent.click(within(breadcrumb).getByRole("button", { name: "Comunidades" }));
+    expect(await screen.findByRole("img", { name: /Mapa de comunidades/ })).toBeInTheDocument();
+    // El mapa no se vuelve a pedir al volver: queda en memoria hasta "Recalcular".
+    const communityCalls = fetchMock.mock.calls.filter((c) =>
+      String(c[1]?.body).includes('"communities"'),
+    );
+    expect(communityCalls).toHaveLength(1);
   });
 
   it("muestra un error si la búsqueda falla", async () => {

@@ -3,9 +3,15 @@ consulta y corrección manual (doc 06 §2 Grafo, Sprint 9)."""
 
 from __future__ import annotations
 
+import asyncio
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any
 
+import networkx as nx  # type: ignore[import-untyped]
 from celery import Celery
 from neo4j import AsyncDriver
 
@@ -15,7 +21,14 @@ from kos_core.storage import neo4j as neo4j_storage
 
 # Plantillas seguras de POST /v1/graph/query (doc 06 §2): nada de Cypher libre
 # desde el body, solo estas funciones ya validadas.
-QUERY_TEMPLATES = ("nodes_by_type", "neighbors_by_type", "most_connected", "subgraph")
+QUERY_TEMPLATES = (
+    "nodes_by_type",
+    "neighbors_by_type",
+    "most_connected",
+    "subgraph",
+    "communities",
+    "community_members",
+)
 
 # La API no importa kos_workers: encola por nombre de task (doc 09 §2), mismo
 # patrón que `source_service.enqueue_sync`.
@@ -117,3 +130,165 @@ async def correct_relation(
 
 async def reject_relation(driver: AsyncDriver, relation_id: str) -> bool:
     return await neo4j_storage.reject_relation(driver, relation_id)
+
+
+# --- Vista por comunidades (doc 13 §13) ---------------------------------------
+
+# Notas que enlazan a todo y funden temas distintos (doc 13 §13.7). `note_kind`
+# es un atributo genérico del nodo del documento, no una regla de un conector.
+COMMUNITY_EXCLUDED_NOTE_KINDS = ("indice",)
+COMMUNITY_MIN_SIZE = 5
+COMMUNITY_TOP_NODES = 5
+COMMUNITY_MAX_LINKS_PER_COMMUNITY = 3
+COMMUNITY_CACHE_TTL_SECONDS = 600.0
+# Louvain es aleatorio: con semilla fija dos cálculos sobre el mismo grafo dan
+# los mismos grupos y el mapa no cambia entre recargas.
+COMMUNITY_SEED = 42
+
+
+@dataclass(frozen=True)
+class Community:
+    anchor_id: str
+    member_ids: tuple[str, ...]  # por grado, de mayor a menor; [0] es el ancla
+    type_counts: dict[str, int]
+
+
+@dataclass(frozen=True)
+class CommunityMap:
+    communities: list[Community]
+    links: list[tuple[str, str, int]]  # (ancla, ancla, peso)
+    unclustered: int
+    computed_at: datetime
+    _by_node: dict[str, int] = field(default_factory=dict, repr=False)
+
+    def community_of(self, node_id: str) -> Community | None:
+        index = self._by_node.get(node_id)
+        return None if index is None else self.communities[index]
+
+
+def detect_communities(
+    nodes: list[dict[str, Any]],
+    edges: list[tuple[str, str]],
+    *,
+    min_size: int = COMMUNITY_MIN_SIZE,
+    max_links_per_community: int = COMMUNITY_MAX_LINKS_PER_COMMUNITY,
+) -> CommunityMap:
+    """Agrupa el grafo con Louvain (doc 13 §13.3). El peso de un par es cuántas
+    aristas lo unen. Los grupos menores que `min_size` no se devuelven: sus
+    nodos se cuentan en `unclustered`."""
+    node_types = {str(n["id"]): str(n["node_type"]) for n in nodes}
+    graph = nx.Graph()
+    graph.add_nodes_from(sorted(node_types))
+    for source_id, target_id in sorted(edges):
+        if source_id not in node_types or target_id not in node_types:
+            continue
+        if graph.has_edge(source_id, target_id):
+            graph[source_id][target_id]["weight"] += 1
+        else:
+            graph.add_edge(source_id, target_id, weight=1)
+
+    groups = nx.community.louvain_communities(graph, weight="weight", seed=COMMUNITY_SEED)
+    communities: list[Community] = []
+    unclustered = 0
+    for group in groups:
+        if len(group) < min_size:
+            unclustered += len(group)
+            continue
+        member_ids = tuple(sorted(group, key=lambda n: (-graph.degree(n), n)))
+        communities.append(
+            Community(
+                anchor_id=member_ids[0],
+                member_ids=member_ids,
+                type_counts=dict(Counter(node_types[n] for n in member_ids).most_common()),
+            )
+        )
+    communities.sort(key=lambda c: (-len(c.member_ids), c.anchor_id))
+    by_node = {n: i for i, c in enumerate(communities) for n in c.member_ids}
+
+    pair_weights: Counter[tuple[int, int]] = Counter()
+    for source_id, target_id, data in graph.edges(data=True):
+        a, b = by_node.get(source_id), by_node.get(target_id)
+        if a is None or b is None or a == b:
+            continue
+        pair_weights[(min(a, b), max(a, b))] += int(data["weight"])
+    # Solo los enlaces más pesados de cada grupo: con todos, el mapa vuelve a
+    # ser una bola (doc 13 §13.4).
+    kept: set[tuple[int, int]] = set()
+    for index in range(len(communities)):
+        own = sorted(
+            (pair for pair in pair_weights if index in pair),
+            key=lambda pair: (-pair_weights[pair], pair),
+        )
+        kept.update(own[:max_links_per_community])
+    links = [
+        (communities[a].anchor_id, communities[b].anchor_id, pair_weights[(a, b)])
+        for a, b in sorted(kept, key=lambda pair: (-pair_weights[pair], pair))
+    ]
+    return CommunityMap(
+        communities=communities,
+        links=links,
+        unclustered=unclustered,
+        computed_at=datetime.now(UTC),
+        _by_node=by_node,
+    )
+
+
+_community_cache: tuple[float, CommunityMap] | None = None
+
+
+def clear_community_cache() -> None:
+    global _community_cache
+    _community_cache = None
+
+
+async def communities(
+    driver: AsyncDriver, settings: Settings, *, refresh: bool = False
+) -> CommunityMap:
+    """Mapa de comunidades, guardado en memoria del proceso durante
+    `COMMUNITY_CACHE_TTL_SECONDS` (doc 13 §13.3). Louvain corre en un hilo para
+    no bloquear el event loop (~0,4 s sobre el grafo real)."""
+    global _community_cache
+    now = time.monotonic()
+    if (
+        not refresh
+        and _community_cache is not None
+        and now - _community_cache[0] < COMMUNITY_CACHE_TTL_SECONDS
+    ):
+        return _community_cache[1]
+    nodes, edges = await neo4j_storage.community_graph(
+        driver,
+        excluded_relation_sources=list(settings.kos_graph_community_excluded_relation_sources),
+        excluded_note_kinds=list(COMMUNITY_EXCLUDED_NOTE_KINDS),
+    )
+    result = await asyncio.to_thread(detect_communities, nodes, edges)
+    _community_cache = (now, result)
+    return result
+
+
+async def community_overview(
+    driver: AsyncDriver, settings: Settings, *, refresh: bool = False
+) -> tuple[CommunityMap, dict[str, dict[str, Any]]]:
+    """El mapa más los nodos completos de los `top_nodes` de cada grupo, en una
+    sola lectura."""
+    result = await communities(driver, settings, refresh=refresh)
+    top_ids = [n for c in result.communities for n in c.member_ids[:COMMUNITY_TOP_NODES]]
+    records = await neo4j_storage.get_nodes(driver, top_ids)
+    return result, {str(r["id"]): r for r in records}
+
+
+async def community_members(
+    driver: AsyncDriver, settings: Settings, node_id: str, *, limit: int
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+    """Miembros de mayor grado del grupo al que pertenece `node_id` y las
+    relaciones activas entre ellos, con la misma forma que `subgraph`. `None`
+    si el nodo no está en ningún grupo (p. ej. tras recalcular)."""
+    community = (await communities(driver, settings)).community_of(node_id)
+    if community is None:
+        return None
+    member_ids = list(community.member_ids[:limit])
+    records: dict[str, dict[str, Any]] = {
+        str(r["id"]): r for r in await neo4j_storage.get_nodes(driver, member_ids)
+    }
+    nodes: list[dict[str, Any]] = [records[n] for n in member_ids if n in records]
+    relations = await neo4j_storage.subgraph_relations(driver, [str(n["id"]) for n in nodes])
+    return nodes, list(relations)

@@ -502,7 +502,7 @@ fuentes registradas todavía", con la acción "Registrar fuente" apuntando al fo
 | §9 | Toasts, estado vacío, estado de error, avisos del Recomendador | 🟡 diseño |
 | §10 | Visibilidad de `create_note`/`create_folder`; confirmación de `update_note` vía `note_update_proposals` (mirror de `memory_proposals`) | 🟡 diseño |
 | §11 | `features/sources/`: listar, registrar, sincronizar fuentes | 🟡 diseño |
-| §13 | Grafo: mapa de comunidades (Louvain en la API) y entrada a cada grupo | 🟢 diseño aprobado (2026-10-08) |
+| §13 | Grafo: mapa de comunidades (Louvain en la API) y entrada a cada grupo | ✅ construido (2026-10-08) |
 
 Ninguno de los cuatro cambia el layout de cuatro zonas ni el stack (regla de §1). Las cuatro
 secciones ya tienen su forma final (§10.2 se resolvió el 2026-09-13: reusar el patrón
@@ -511,8 +511,12 @@ en el frontend) y pueden wireframearse tal cual están escritas acá.
 
 ## 13. Grafo: vista por comunidades
 
-**Estado: diseño aprobado (2026-10-08).** Decisiones elegidas por el usuario: cálculo en la API
-(§13.3), dos plantillas en la consulta existente (§13.4) y notas índice siempre excluidas (§13.7). Pedido del usuario tras el re-escaneo completo del
+**Estado: construido (2026-10-08).** Decisiones elegidas por el usuario: cálculo en la API
+(§13.3), dos plantillas en la consulta existente (§13.4) y notas índice siempre excluidas (§13.7).
+Verificado contra el grafo local: 49 grupos, 388 nodos sin grupo y 98 enlaces entre grupos. El mapa
+tarda ~1 s en calcularse y abrir un grupo ~0,1 s (200 nodos, 916 relaciones). Hay un grupo menos que
+en la medición de §13.2 porque `community_graph` también descarta los lazos de un nodo consigo mismo.
+Falta la revisión visual en el navegador, que queda a cargo del usuario. Pedido del usuario tras el re-escaneo completo del
 grafo (doc 16 §3.10): ver la estructura del grafo entero, agrupada por temas, en vez de solo el
 puñado de nodos más conectados.
 
@@ -632,6 +636,16 @@ El toggle de `GraphPage` pasa de "Grafo / Tabla" a **"Grafo / Comunidades / Tabl
    mientras el usuario está corrigiendo dentro de un grupo.
 
 ### 13.6 Implementación
+
+Diferencias con lo escrito arriba, decididas al construir:
+
+- `community_members` acepta el id de **cualquier** miembro, no solo el del ancla. Si después de
+  recalcular el ancla cambia, el grupo se sigue encontrando.
+- Los enlaces entre grupos se llaman `source_id`/`target_id`, igual que en `GraphRelation`.
+- El zoom/pan de `GraphCanvas` pasó a `useZoomPan.ts` para que `CommunityMap` lo reuse sin
+  duplicarlo.
+- La procedencia excluida (`obsidian.shared-tag`) vive en `Settings`
+  (`kos_graph_community_excluded_relation_sources`), no en código, por ADR-0001.
 
 - **Backend:**
   - `graph_service.communities()` y `community_members()`;

@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field, computed_field, model_validator
 
 from kos_core.confidence import PRUNE_THRESHOLD
 from kos_core.ontology import NodeType, RelationType
@@ -113,19 +113,53 @@ class GraphPathOut(BaseModel):
 # Plantillas seguras de POST /v1/graph/query (doc 06 §2): nada de Cypher libre
 # desde el body, solo estas funciones ya validadas (`graph_service.py`).
 GraphQueryTemplate = Literal["nodes_by_type", "neighbors_by_type", "most_connected", "subgraph"]
+# Vista por comunidades (doc 13 §13.4): solo para la UI. La herramienta MCP
+# `graph.query` sigue tipada con `GraphQueryTemplate` y no las expone al Planner.
+CommunityQueryTemplate = Literal["communities", "community_members"]
+
+QUERY_LIMIT_MAX = 100
+COMMUNITY_MEMBERS_LIMIT_MAX = 200
 
 
 class GraphQueryRequest(BaseModel):
-    template: GraphQueryTemplate
+    template: GraphQueryTemplate | CommunityQueryTemplate
     node_type: str | None = None
     node_id: str | None = None
     cursor: str | None = None
-    limit: int = Field(default=20, ge=1, le=100)
+    limit: int = Field(default=20, ge=1, le=COMMUNITY_MEMBERS_LIMIT_MAX)
+    # Solo `communities`: ignora el cálculo en caché y agrupa de nuevo.
+    refresh: bool = False
+
+    @model_validator(mode="after")
+    def _limit_by_template(self) -> GraphQueryRequest:
+        if self.template != "community_members" and self.limit > QUERY_LIMIT_MAX:
+            raise ValueError(f"limit debe ser ≤ {QUERY_LIMIT_MAX} para {self.template}")
+        return self
+
+
+class GraphCommunity(BaseModel):
+    """Un grupo del mapa (doc 13 §13.4). `id` es el id de su nodo de mayor
+    grado, el "ancla"; `top_nodes` son sus miembros de mayor grado."""
+
+    id: str
+    size: int
+    top_nodes: list[GraphNode]
+    type_counts: dict[str, int]
+
+
+class GraphCommunityLink(BaseModel):
+    source_id: str
+    target_id: str
+    weight: int
 
 
 class GraphQueryResponse(BaseModel):
-    template: GraphQueryTemplate
+    template: GraphQueryTemplate | CommunityQueryTemplate
     nodes: list[GraphNode] | None = None
     neighbors: list[GraphNeighbor] | None = None
     relations: list[GraphRelation] | None = None
     next_cursor: str | None = None
+    communities: list[GraphCommunity] | None = None
+    community_links: list[GraphCommunityLink] | None = None
+    unclustered: int | None = None
+    computed_at: datetime | None = None

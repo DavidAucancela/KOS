@@ -54,6 +54,11 @@ class Settings(BaseSettings):
     # reingesta masiva (`kos reindex`) donde no se quiere duplicar la carga de
     # LLM por nota mientras solo se necesita recuperar la búsqueda.
     kos_graph_sync_enabled: bool = True
+    # Vista por comunidades del grafo (doc 13 §13.3): procedencias de arista
+    # (`extracted_by`) que no cuentan para agrupar. Las de etiqueta compartida
+    # unen todas las notas de una etiqueta entre sí y funden temas distintos.
+    # Es configuración, no lógica: cada conector nombra sus propias aristas.
+    kos_graph_community_excluded_relation_sources: list[str] = ["obsidian.shared-tag"]
     # Cada cuánto Celery beat dispara kos.sync_all_sources (doc 05 §2: "las
     # fuentes sin notificaciones se cubren con polling programado").
     kos_sync_poll_seconds: int = 300

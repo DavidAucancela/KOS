@@ -42,6 +42,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/sources/{source_uuid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Source */
+        patch: operations["patch_source_v1_sources__source_uuid__patch"];
+        trace?: never;
+    };
     "/v1/sources/{source_uuid}/sync": {
         parameters: {
             query?: never;
@@ -436,6 +453,47 @@ export interface paths {
         patch: operations["update_proposal_v1_memory_proposals__proposal_id__patch"];
         trace?: never;
     };
+    "/v1/ops/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ops Status */
+        get: operations["ops_status_v1_ops_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ops/sync-now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sync Now
+         * @description Ejecuta ahora el drain en vez de esperar al siguiente ciclo (doc 14 §5).
+         *
+         *     La API no ingiere por sí misma: el vault está en el volumen del servicio
+         *     cron y un volumen solo se adjunta a un servicio. Lo que hace es pedirle a
+         *     Railway que ejecute ese servicio ya.
+         */
+        post: operations["sync_now_v1_ops_sync_now_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -545,6 +603,22 @@ export interface components {
              * @default 0
              */
             ms: number;
+        };
+        /** CronRun */
+        CronRun: {
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /** Finished At */
+            finished_at: string | null;
+            /** Status */
+            status: string;
+            /** Tasks Drained */
+            tasks_drained: number;
+            /** Detail */
+            detail: string | null;
         };
         /** DegradationBreakdown */
         DegradationBreakdown: {
@@ -668,6 +742,37 @@ export interface components {
             score?: number | null;
             /** Doc Type */
             doc_type?: string | null;
+            /**
+             * Cloud Safe
+             * @default false
+             */
+            cloud_safe: boolean;
+        };
+        /**
+         * GraphCommunity
+         * @description Un grupo del mapa (doc 13 §13.4). `id` es el id de su nodo de mayor
+         *     grado, el "ancla"; `top_nodes` son sus miembros de mayor grado.
+         */
+        GraphCommunity: {
+            /** Id */
+            id: string;
+            /** Size */
+            size: number;
+            /** Top Nodes */
+            top_nodes: components["schemas"]["GraphNode"][];
+            /** Type Counts */
+            type_counts: {
+                [key: string]: number;
+            };
+        };
+        /** GraphCommunityLink */
+        GraphCommunityLink: {
+            /** Source Id */
+            source_id: string;
+            /** Target Id */
+            target_id: string;
+            /** Weight */
+            weight: number;
         };
         /** GraphNeighbor */
         GraphNeighbor: {
@@ -724,11 +829,8 @@ export interface components {
         };
         /** GraphQueryRequest */
         GraphQueryRequest: {
-            /**
-             * Template
-             * @enum {string}
-             */
-            template: "nodes_by_type" | "neighbors_by_type" | "most_connected" | "subgraph";
+            /** Template */
+            template: ("nodes_by_type" | "neighbors_by_type" | "most_connected" | "subgraph") | ("communities" | "community_members");
             /** Node Type */
             node_type?: string | null;
             /** Node Id */
@@ -740,14 +842,16 @@ export interface components {
              * @default 20
              */
             limit: number;
+            /**
+             * Refresh
+             * @default false
+             */
+            refresh: boolean;
         };
         /** GraphQueryResponse */
         GraphQueryResponse: {
-            /**
-             * Template
-             * @enum {string}
-             */
-            template: "nodes_by_type" | "neighbors_by_type" | "most_connected" | "subgraph";
+            /** Template */
+            template: ("nodes_by_type" | "neighbors_by_type" | "most_connected" | "subgraph") | ("communities" | "community_members");
             /** Nodes */
             nodes?: components["schemas"]["GraphNode"][] | null;
             /** Neighbors */
@@ -756,6 +860,14 @@ export interface components {
             relations?: components["schemas"]["GraphRelation"][] | null;
             /** Next Cursor */
             next_cursor?: string | null;
+            /** Communities */
+            communities?: components["schemas"]["GraphCommunity"][] | null;
+            /** Community Links */
+            community_links?: components["schemas"]["GraphCommunityLink"][] | null;
+            /** Unclustered */
+            unclustered?: number | null;
+            /** Computed At */
+            computed_at?: string | null;
         };
         /** GraphRelation */
         GraphRelation: {
@@ -805,6 +917,16 @@ export interface components {
             services: {
                 [key: string]: components["schemas"]["ServiceStatus"];
             };
+        };
+        /** IngestStatus */
+        IngestStatus: {
+            last_run: components["schemas"]["CronRun"] | null;
+            /** Hours Since Last Run */
+            hours_since_last_run: number | null;
+            /** Stale After Hours */
+            stale_after_hours: number;
+            /** Stale */
+            stale: boolean;
         };
         /** Insight */
         Insight: {
@@ -984,6 +1106,27 @@ export interface components {
         NoteOut: {
             /** Path */
             path: string;
+            /**
+             * Deferred
+             * @default false
+             */
+            deferred: boolean;
+        };
+        /** OpsStatus */
+        OpsStatus: {
+            /**
+             * Now
+             * Format: date-time
+             */
+            now: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "local" | "managed";
+            ingesta: components["schemas"]["IngestStatus"];
+            /** Escrituras Pendientes */
+            escrituras_pendientes: number;
         };
         /** PatchMemoryProposalRequest */
         PatchMemoryProposalRequest: {
@@ -1320,6 +1463,19 @@ export interface components {
             /** Detail */
             detail?: string | null;
         };
+        /** SourceConfigPatch */
+        SourceConfigPatch: {
+            /**
+             * Config
+             * @description Claves a fusionar en sources.config. Única aceptada: cloud_safe (bool), que habilita la síntesis cloud para la evidencia de esta fuente (ADR-0007).
+             * @example {
+             *       "cloud_safe": true
+             *     }
+             */
+            config: {
+                [key: string]: unknown;
+            };
+        };
         /** SourceIn */
         SourceIn: {
             /** Name */
@@ -1382,6 +1538,13 @@ export interface components {
              * Format: uuid
              */
             source_uuid: string;
+        };
+        /** SyncNowAccepted */
+        SyncNowAccepted: {
+            /** Deployment Id */
+            deployment_id: string;
+            /** Detail */
+            detail: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -1460,6 +1623,41 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_source_v1_sources__source_uuid__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceConfigPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2320,6 +2518,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ops_status_v1_ops_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsStatus"];
+                };
+            };
+        };
+    };
+    sync_now_v1_ops_sync_now_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncNowAccepted"];
                 };
             };
         };

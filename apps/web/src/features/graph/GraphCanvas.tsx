@@ -6,6 +6,7 @@ import type { SimulationNodeDatum } from "d3-force";
 
 import { Button } from "@/components/ui/button";
 import { NODE_TYPE_COLORS, type GraphNode, type GraphRelation } from "./types";
+import { useZoomPan, type Point } from "./useZoomPan";
 
 // Visualización del grafo (doc 06 §2 `subgraph`, Sprint 10): layout de fuerzas
 // con d3-force solo para la física (el render lo controla React vía SVG).
@@ -20,12 +21,11 @@ import { NODE_TYPE_COLORS, type GraphNode, type GraphRelation } from "./types";
 //
 // Zoom/pan (mejora de interfaz posterior): manual sobre el `viewBox` fijo, sin
 // traer `d3-zoom`/`d3-selection` — mismo criterio que el arrastre de nodos.
+// Vive en `useZoomPan`, compartido con el mapa de comunidades (doc 13 §13.5).
 const WIDTH = 800;
 const HEIGHT = 520;
 const TICKS = 300;
 const TICKS_PER_FRAME = 3;
-const MIN_ZOOM = 0.3;
-const MAX_ZOOM = 3;
 
 function prefersReducedMotion(): boolean {
   return (
@@ -38,19 +38,6 @@ function prefersReducedMotion(): boolean {
 interface SimNode extends SimulationNodeDatum {
   id: string;
 }
-
-interface Point {
-  x: number;
-  y: number;
-}
-
-interface Transform {
-  x: number;
-  y: number;
-  k: number;
-}
-
-const IDENTITY_TRANSFORM: Transform = { x: 0, y: 0, k: 1 };
 
 export function GraphCanvas({
   nodes,
@@ -75,10 +62,8 @@ export function GraphCanvas({
   const [positions, setPositions] = useState<Record<string, Point>>({});
   const positionsRef = useRef(positions);
   positionsRef.current = positions;
-  const [transform, setTransform] = useState<Transform>(IDENTITY_TRANSFORM);
   const svgRef = useRef<SVGSVGElement>(null);
   const draggingId = useRef<string | null>(null);
-  const panStart = useRef<{ x: number; y: number; tx: number; ty: number } | null>(null);
   // Posiciones de los nodos que el usuario arrastró a mano: se fijan (`fx`/`fy`)
   // al reanimar el layout con datos nuevos (doc 13 §5.1) para no moverlos.
   const pinnedRef = useRef<Record<string, Point>>({});
@@ -162,48 +147,12 @@ export function GraphCanvas({
     };
   }, [nodes, relations]);
 
-  // Listener nativo (no `onWheel` de React): React marca `wheel` como pasivo
-  // por defecto en el listener raíz, así que `preventDefault()` en un
-  // handler JSX no evita el scroll de la página — hace falta un listener
-  // agregado a mano con `{ passive: false }`. Depende de `nodes.length > 0`
-  // (no `[]`) porque el `<svg>` no existe en el DOM hasta que hay nodos que
-  // dibujar — con `[]` el efecto correría una sola vez, antes de que el
-  // `ref` tuviera algo que atar.
-  const hasNodes = nodes.length > 0;
-  useEffect(() => {
-    const svg = svgRef.current;
-    if (!svg) return;
-    function onWheel(event: WheelEvent) {
-      event.preventDefault();
-      const rect = svg!.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
-      const viewX = ((event.clientX - rect.left) / rect.width) * WIDTH;
-      const viewY = ((event.clientY - rect.top) / rect.height) * HEIGHT;
-      setTransform((current) => {
-        const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
-        const nextK = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, current.k * factor));
-        // Mantiene el punto bajo el cursor fijo mientras cambia el zoom.
-        const nextX = viewX - ((viewX - current.x) / current.k) * nextK;
-        const nextY = viewY - ((viewY - current.y) / current.k) * nextK;
-        return { x: nextX, y: nextY, k: nextK };
-      });
-    }
-    svg.addEventListener("wheel", onWheel, { passive: false });
-    return () => svg.removeEventListener("wheel", onWheel);
-  }, [hasNodes]);
-
-  function toWorldPoint(clientX: number, clientY: number): Point | null {
-    const svg = svgRef.current;
-    if (!svg) return null;
-    const rect = svg.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return null;
-    const viewX = ((clientX - rect.left) / rect.width) * WIDTH;
-    const viewY = ((clientY - rect.top) / rect.height) * HEIGHT;
-    return {
-      x: (viewX - transform.x) / transform.k,
-      y: (viewY - transform.y) / transform.k,
-    };
-  }
+  const { transform, resetTransform, toWorldPoint, startPan, movePan, endPan } = useZoomPan(
+    svgRef,
+    WIDTH,
+    HEIGHT,
+    nodes.length > 0,
+  );
 
   function handleNodePointerDown(nodeId: string) {
     return (event: ReactPointerEvent<SVGCircleElement>) => {
@@ -213,13 +162,7 @@ export function GraphCanvas({
   }
 
   function handleBackgroundPointerDown(event: ReactPointerEvent<SVGRectElement>) {
-    panStart.current = {
-      x: event.clientX,
-      y: event.clientY,
-      tx: transform.x,
-      ty: transform.y,
-    };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    startPan(event);
   }
 
   function handleSvgPointerMove(event: ReactPointerEvent<SVGSVGElement>) {
@@ -232,21 +175,12 @@ export function GraphCanvas({
       }
       return;
     }
-    if (panStart.current) {
-      const svg = svgRef.current;
-      if (!svg) return;
-      const rect = svg.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
-      const dx = ((event.clientX - panStart.current.x) / rect.width) * WIDTH;
-      const dy = ((event.clientY - panStart.current.y) / rect.height) * HEIGHT;
-      const start = panStart.current;
-      setTransform((current) => ({ ...current, x: start.tx + dx, y: start.ty + dy }));
-    }
+    movePan(event);
   }
 
   function handleSvgPointerUp() {
     draggingId.current = null;
-    panStart.current = null;
+    endPan();
   }
 
   if (nodes.length === 0) {
@@ -363,7 +297,7 @@ export function GraphCanvas({
         size="sm"
         variant="outline"
         className="bg-card/80 absolute top-2 right-2 backdrop-blur-sm"
-        onClick={() => setTransform(IDENTITY_TRANSFORM)}
+        onClick={resetTransform}
       >
         Restablecer vista
       </Button>

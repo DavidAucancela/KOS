@@ -14,6 +14,8 @@ dependencies = [
     # Ruta cloud opt-in para Planner/Writing (ADR-0007). Solo apps/api: los
     # workers de ingesta siguen 100% locales y no arrastran estas deps.
     "httpx>=0.28",
+    # Vista por comunidades del grafo (doc 13 §13.3): Louvain sin GDS en Neo4j.
+    "networkx>=3.4",
     "openai>=1.40",
     "llm-observatory[openai] @ git+https://github.com/DavidAucancela/llm-observatory.git#subdirectory=packages/sdk-python",
 ]

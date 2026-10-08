@@ -13,6 +13,8 @@ from kos_api.services import graph_service
 from kos_core.config import Settings
 from kos_core.schemas.events import GraphUpdated
 from kos_core.schemas.graph import (
+    GraphCommunity,
+    GraphCommunityLink,
     GraphNode,
     GraphPathOut,
     GraphQueryRequest,
@@ -80,8 +82,54 @@ async def get_path(
 
 @router.post("/query", response_model=GraphQueryResponse)
 async def query(
-    body: GraphQueryRequest, driver: AsyncDriver = Depends(neo4j_driver)
+    body: GraphQueryRequest,
+    driver: AsyncDriver = Depends(neo4j_driver),
+    settings: Settings = Depends(settings_dep),
 ) -> GraphQueryResponse:
+    if body.template == "communities":
+        community_map, records = await graph_service.community_overview(
+            driver, settings, refresh=body.refresh
+        )
+        return GraphQueryResponse(
+            template=body.template,
+            communities=[
+                GraphCommunity(
+                    id=c.anchor_id,
+                    size=len(c.member_ids),
+                    top_nodes=[
+                        GraphNode.model_validate(records[n])
+                        for n in c.member_ids[: graph_service.COMMUNITY_TOP_NODES]
+                        if n in records
+                    ],
+                    type_counts=c.type_counts,
+                )
+                for c in community_map.communities
+            ],
+            community_links=[
+                GraphCommunityLink(source_id=a, target_id=b, weight=w)
+                for a, b, w in community_map.links
+            ],
+            unclustered=community_map.unclustered,
+            computed_at=community_map.computed_at,
+        )
+
+    if body.template == "community_members":
+        if body.node_id is None:
+            raise HTTPException(
+                status_code=422, detail="node_id es requerido para community_members"
+            )
+        members = await graph_service.community_members(
+            driver, settings, body.node_id, limit=body.limit
+        )
+        if members is None:
+            raise HTTPException(status_code=404, detail="El nodo no pertenece a ningún grupo")
+        nodes, relations = members
+        return GraphQueryResponse(
+            template=body.template,
+            nodes=[GraphNode.model_validate(n) for n in nodes],
+            relations=[GraphRelation.model_validate(r) for r in relations],
+        )
+
     if body.template == "nodes_by_type":
         if body.node_type is None:
             raise HTTPException(status_code=422, detail="node_type es requerido para nodes_by_type")

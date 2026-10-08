@@ -425,6 +425,53 @@ async def subgraph_relations(driver: AsyncDriver, node_ids: list[str]) -> list[R
         return [RelationRecord(record) async for record in result]
 
 
+async def get_nodes(driver: AsyncDriver, node_ids: list[str]) -> list[NodeRecord]:
+    """Nodos completos por id (mismos campos que `get_node`), en el orden que
+    devuelva Neo4j: quien llama reordena si le importa (doc 13 §13.4)."""
+    if not node_ids:
+        return []
+    query = f"MATCH (n) WHERE n.id IN $node_ids RETURN {_NODE_FIELDS}"
+    async with driver.session() as session:
+        result = await session.run(query, {"node_ids": node_ids})
+        return [NodeRecord(record) async for record in result]
+
+
+async def community_graph(
+    driver: AsyncDriver,
+    *,
+    excluded_relation_sources: list[str],
+    excluded_note_kinds: list[str],
+) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
+    """Grafo entero en forma mínima para agrupar por comunidades (doc 13 §13.3):
+    `(id, node_type)` de cada nodo y `(source_id, target_id)` de cada arista
+    activa. Deja fuera las aristas rechazadas, los lazos sobre un mismo nodo, las
+    procedencias excluidas y los nodos cuyo `note_kind` está excluido (junto con
+    sus aristas)."""
+    nodes_query = (
+        "MATCH (n) WHERE n.id IS NOT NULL "
+        "AND NOT coalesce(n.note_kind, '') IN $excluded_note_kinds "
+        "RETURN n.id AS id, labels(n)[0] AS node_type"
+    )
+    edges_query = (
+        "MATCH (a)-[r]->(b) "
+        "WHERE NOT coalesce(r.rejected, false) AND a.id <> b.id "
+        "AND NOT coalesce(r.extracted_by, 'parser@v1') IN $excluded_relation_sources "
+        "AND NOT coalesce(a.note_kind, '') IN $excluded_note_kinds "
+        "AND NOT coalesce(b.note_kind, '') IN $excluded_note_kinds "
+        "RETURN a.id AS source_id, b.id AS target_id"
+    )
+    params = {
+        "excluded_relation_sources": excluded_relation_sources,
+        "excluded_note_kinds": excluded_note_kinds,
+    }
+    async with driver.session() as session:
+        result = await session.run(nodes_query, params)
+        nodes = [dict(record) async for record in result]
+        result = await session.run(edges_query, params)
+        edges = [(record["source_id"], record["target_id"]) async for record in result]
+    return nodes, edges
+
+
 # doc 02 §4 regla 4: mismo umbral que ya usa la UI para decidir qué mostrar
 # (≥0.5) — reusado acá como proxy de "débilmente evidenciado" (Sprint 23,
 # doc 11 §4: sin nodo Person/KNOWS real todavía, ver docs/deuda-tecnica.md).

@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from kos_api.main import create_app
 from kos_api.routes import graph as graph_routes
+from kos_api.services import graph_service
 from kos_core.schemas.events import GraphUpdated
 from kos_core.storage import neo4j as neo4j_storage
 
@@ -236,6 +237,92 @@ def test_query_subgraph_devuelve_nodos_y_relaciones_inducidas(
     assert [n["id"] for n in body["nodes"]] == ["node-1", "node-2"]
     assert len(body["relations"]) == 1
     assert captured_ids == ["node-1", "node-2"]
+
+
+def _community_map() -> graph_service.CommunityMap:
+    nodes = [{"id": f"a{i}", "node_type": "Technology"} for i in range(5)] + [
+        {"id": f"b{i}", "node_type": "Concept"} for i in range(5)
+    ]
+    edges = [(f"{p}{i}", f"{p}{j}") for p in "ab" for i in range(5) for j in range(i + 1, 5)]
+    return graph_service.detect_communities(nodes, [*edges, ("a0", "b0")])
+
+
+@pytest.fixture
+def _fake_communities(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    async def fake_communities(driver: Any, settings: Any, *, refresh: bool = False) -> Any:
+        return _community_map()
+
+    fetched: list[list[str]] = []
+
+    async def fake_get_nodes(driver: Any, node_ids: list[str]) -> list[Any]:
+        fetched.append(list(node_ids))
+        return [_node(id=n, canonical_name=n, name=n) for n in node_ids]
+
+    monkeypatch.setattr(graph_service, "communities", fake_communities)
+    monkeypatch.setattr(neo4j_storage, "get_nodes", fake_get_nodes)
+    return fetched
+
+
+def test_query_communities_devuelve_mapa(_fake_communities: list[list[str]]) -> None:
+    with TestClient(create_app()) as client:
+        response = client.post("/v1/graph/query", json={"template": "communities"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["template"] == "communities"
+    assert sorted(c["id"] for c in body["communities"]) == ["a0", "b0"]
+    assert all(c["size"] == 5 for c in body["communities"])
+    assert body["communities"][0]["top_nodes"][0]["id"] == body["communities"][0]["id"]
+    assert len(body["community_links"]) == 1
+    assert body["community_links"][0]["weight"] == 1
+    assert body["unclustered"] == 0
+    assert body["computed_at"] is not None
+
+
+def test_query_community_members_devuelve_subgrafo_del_grupo(
+    monkeypatch: pytest.MonkeyPatch, _fake_communities: list[list[str]]
+) -> None:
+    captured_ids: list[str] = []
+
+    async def fake_subgraph_relations(driver: Any, node_ids: list[str]) -> list[Any]:
+        captured_ids.extend(node_ids)
+        return [_relation(source_id="b0", target_id="b1")]
+
+    monkeypatch.setattr(neo4j_storage, "subgraph_relations", fake_subgraph_relations)
+    with TestClient(create_app()) as client:
+        response = client.post(
+            "/v1/graph/query",
+            json={"template": "community_members", "node_id": "b3", "limit": 3},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["nodes"][0]["id"] == "b0"
+    assert len(body["nodes"]) == 3
+    assert all(n["id"].startswith("b") for n in body["nodes"])
+    assert captured_ids == [n["id"] for n in body["nodes"]]
+
+
+def test_query_community_members_404_si_el_nodo_no_tiene_grupo(
+    _fake_communities: list[list[str]],
+) -> None:
+    with TestClient(create_app()) as client:
+        response = client.post(
+            "/v1/graph/query", json={"template": "community_members", "node_id": "zzz"}
+        )
+    assert response.status_code == 404
+
+
+def test_query_community_members_requiere_node_id() -> None:
+    with TestClient(create_app()) as client:
+        response = client.post("/v1/graph/query", json={"template": "community_members"})
+    assert response.status_code == 422
+
+
+def test_query_limit_mayor_a_100_solo_para_community_members() -> None:
+    with TestClient(create_app()) as client:
+        response = client.post("/v1/graph/query", json={"template": "subgraph", "limit": 150})
+    assert response.status_code == 422
 
 
 def test_patch_node_corrige_y_publica_evento(

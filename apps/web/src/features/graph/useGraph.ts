@@ -1,6 +1,8 @@
 import { useCallback, useState } from "react";
 
 import type {
+  GraphCommunity,
+  GraphCommunityLink,
   GraphNode,
   GraphPathOut,
   GraphRelation,
@@ -24,12 +26,29 @@ async function errorMessage(response: Response): Promise<string> {
   return `HTTP ${response.status}`;
 }
 
+export interface CommunityMapData {
+  communities: GraphCommunity[];
+  links: GraphCommunityLink[];
+  unclustered: number;
+  computedAt: string | null;
+}
+
 export interface UseGraphResult {
   nodes: GraphNode[];
   relations: GraphRelation[];
   nodesLoading: boolean;
   nodesError: string | null;
   search: (nodeType: NodeType | null) => Promise<void>;
+
+  // Vista por comunidades (doc 13 §13). `activeCommunityId` es el ancla del
+  // grupo cuyos miembros están cargados en `nodes`/`relations`, o null si lo
+  // que hay es el resultado de `search`.
+  communityMap: CommunityMapData | null;
+  communitiesLoading: boolean;
+  communitiesError: string | null;
+  loadCommunities: (refresh?: boolean) => Promise<void>;
+  activeCommunityId: string | null;
+  openCommunity: (communityId: string) => Promise<boolean>;
 
   selected: NodeWithNeighborhood | null;
   selectedLoading: boolean;
@@ -48,10 +67,7 @@ export interface UseGraphResult {
     nodeId: string,
     patch: { canonical_name?: string; node_type?: NodeType },
   ) => Promise<void>;
-  correctRelation: (
-    relationId: string,
-    patch: { relation_type?: RelationType },
-  ) => Promise<void>;
+  correctRelation: (relationId: string, patch: { relation_type?: RelationType }) => Promise<void>;
   rejectRelation: (relationId: string) => Promise<void>;
 }
 
@@ -64,6 +80,11 @@ export function useGraph(): UseGraphResult {
   const [relations, setRelations] = useState<GraphRelation[]>([]);
   const [nodesLoading, setNodesLoading] = useState(false);
   const [nodesError, setNodesError] = useState<string | null>(null);
+
+  const [communityMap, setCommunityMap] = useState<CommunityMapData | null>(null);
+  const [communitiesLoading, setCommunitiesLoading] = useState(false);
+  const [communitiesError, setCommunitiesError] = useState<string | null>(null);
+  const [activeCommunityId, setActiveCommunityId] = useState<string | null>(null);
 
   const [selected, setSelected] = useState<NodeWithNeighborhood | null>(null);
   const [selectedLoading, setSelectedLoading] = useState(false);
@@ -128,8 +149,75 @@ export function useGraph(): UseGraphResult {
       };
       setNodes(body.nodes ?? []);
       setRelations(body.relations ?? []);
+      setActiveCommunityId(null);
     } catch (cause) {
       setNodesError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setNodesLoading(false);
+    }
+  }, []);
+
+  const loadCommunities = useCallback(async (refresh = false) => {
+    setCommunitiesLoading(true);
+    setCommunitiesError(null);
+    try {
+      const response = await fetch("/v1/graph/query", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ template: "communities", refresh }),
+      });
+      if (!response.ok) {
+        setCommunitiesError(await errorMessage(response));
+        return;
+      }
+      const body = (await response.json()) as {
+        communities?: GraphCommunity[] | null;
+        community_links?: GraphCommunityLink[] | null;
+        unclustered?: number | null;
+        computed_at?: string | null;
+      };
+      setCommunityMap({
+        communities: body.communities ?? [],
+        links: body.community_links ?? [],
+        unclustered: body.unclustered ?? 0,
+        computedAt: body.computed_at ?? null,
+      });
+    } catch (cause) {
+      setCommunitiesError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setCommunitiesLoading(false);
+    }
+  }, []);
+
+  // Carga los miembros del grupo en `nodes`/`relations`, que es lo que dibuja la
+  // vista "Grafo" de siempre (doc 13 §13.5). Devuelve false si falló, para que
+  // la página se quede en el mapa.
+  const openCommunity = useCallback(async (communityId: string) => {
+    setNodesLoading(true);
+    setNodesError(null);
+    try {
+      const response = await fetch("/v1/graph/query", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ template: "community_members", node_id: communityId, limit: 200 }),
+      });
+      if (!response.ok) {
+        setCommunitiesError(await errorMessage(response));
+        return false;
+      }
+      const body = (await response.json()) as {
+        nodes?: GraphNode[] | null;
+        relations?: GraphRelation[] | null;
+      };
+      setNodes(body.nodes ?? []);
+      setRelations(body.relations ?? []);
+      setActiveCommunityId(communityId);
+      setSelected(null);
+      setPath(null);
+      return true;
+    } catch (cause) {
+      setCommunitiesError(cause instanceof Error ? cause.message : String(cause));
+      return false;
     } finally {
       setNodesLoading(false);
     }
@@ -232,6 +320,12 @@ export function useGraph(): UseGraphResult {
     nodesLoading,
     nodesError,
     search,
+    communityMap,
+    communitiesLoading,
+    communitiesError,
+    loadCommunities,
+    activeCommunityId,
+    openCommunity,
     selected,
     selectedLoading,
     selectedError,

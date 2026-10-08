@@ -38,7 +38,14 @@ de plantillas (Sprint 9): `nodes_by_type` (listado paginado por tipo), `neighbor
 (vecinos de un nodo, opcionalmente filtrados por tipo de relación/nodo vecino), `most_connected`
 (nodos con más relaciones, para priorizar qué revisar a mano), `subgraph` (Sprint 10: los mismos
 nodos que `most_connected` más las relaciones activas *entre ellos* — subgrafo inducido, no su
-vecindario completo — para dibujar el grafo en la UI sin traer nodos fuera del conjunto mostrado).
+vecindario completo — para dibujar el grafo en la UI sin traer nodos fuera del conjunto mostrado),
+`communities` (2026-10-08, doc 13 §13: mapa de grupos del grafo entero calculado con Louvain en la
+API — `communities[]` con ancla, tamaño, `top_nodes` y `type_counts`, `community_links[]` entre
+grupos y el conteo `unclustered`; `refresh=true` ignora la caché de 10 min) y `community_members`
+(`node_id` de cualquier miembro del grupo → sus miembros de mayor grado y las relaciones entre
+ellos, con la forma de `subgraph`; `limit` hasta 200 solo en esta plantilla, 404 si el nodo no está
+en ningún grupo). Las dos son solo para la UI: la herramienta MCP `graph.query` sigue limitada a las
+cuatro primeras y el Planner no las ve.
 Ampliar el set de plantillas es un cambio de código revisado en PR, no una superficie abierta a
 query arbitraria.
 

@@ -10,6 +10,8 @@ export type GraphNeighbor = components["schemas"]["GraphNeighbor"];
 export type NodeWithNeighborhood = components["schemas"]["NodeWithNeighborhood"];
 export type GraphQueryResponse = components["schemas"]["GraphQueryResponse"];
 export type GraphPathOut = components["schemas"]["GraphPathOut"];
+export type GraphCommunity = components["schemas"]["GraphCommunity"];
+export type GraphCommunityLink = components["schemas"]["GraphCommunityLink"];
 export type NodeType = GraphNode["node_type"];
 export type RelationType = GraphRelation["relation_type"];
 
@@ -55,3 +57,33 @@ export const RELATION_TYPES: RelationType[] = [
   "CONTRADICTS",
   "SUPERSEDES",
 ];
+
+// Paleta del mapa de comunidades (doc 13 §13.5): por índice de grupo, que la
+// API devuelve ordenado por tamaño. No reusa NODE_TYPE_COLORS para que un grupo
+// no parezca "del tipo" Technology o Concept.
+export const COMMUNITY_COLORS = [
+  "#60a5fa",
+  "#34d399",
+  "#f472b6",
+  "#fbbf24",
+  "#a78bfa",
+  "#fb923c",
+  "#22d3ee",
+  "#f87171",
+  "#a3e635",
+  "#e879f9",
+  "#2dd4bf",
+  "#facc15",
+];
+
+export function communityColor(index: number): string {
+  return COMMUNITY_COLORS[index % COMMUNITY_COLORS.length];
+}
+
+// Nombre de un grupo: sus 3 miembros de mayor grado (doc 13 §13.4).
+export function communityLabel(community: GraphCommunity, count = 3): string {
+  return community.top_nodes
+    .slice(0, count)
+    .map((node) => node.name || node.canonical_name)
+    .join(", ");
+}

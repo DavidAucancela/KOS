@@ -14,6 +14,7 @@ function evidence(n: number, overrides: Partial<Evidence> = {}): Evidence {
     connector: "obsidian",
     score: 0.5 - n * 0.1,
     doc_type: "content",
+    cloud_safe: false,
     ...overrides,
   };
 }
