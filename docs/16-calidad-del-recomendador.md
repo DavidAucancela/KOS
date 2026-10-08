@@ -236,6 +236,70 @@ Resultado en modo lectura: los wikilinks resueltos pasan de 651 a 1.223 de 1.767
 descarta 242 entidades (todas nombres de índice) y no se escapa ningún MOC. Las aristas
 estructurales nuevas aparecen con el re-escaneo de §3.7.
 
+### 3.10 Resultado del re-escaneo completo (2026-10-08)
+
+Limpieza (2026-10-07) y re-escaneo de las 762 notas en 9 h 25 min (media 40 s, mediana 13 s,
+máximo 52 min en una sola nota de 341 entidades), sin notas fallidas. Comparación contra el
+respaldo previo, restaurado en una copia desechable; métricas completas en
+`~/kos-backups/2026-10-07/metricas-*.json`. "Entidad" = todo nodo que no es nota
+(`extracted_by = obsidian.note`), incluidas las entidades que el LLM tipa `Document`.
+
+| Métrica | Antes | Después |
+|---|---|---|
+| Ciclos `PREREQUISITE_OF` A↔B | 71 | **0** |
+| Entidades con 0.0 sembrado | 14 | **0** |
+| Basura conocida (`PRIMERO`, `init-db`, `captura de ese momento`…) | 5 | 2 (`corte`, `Padre Entonces`) |
+| Entidades sin ninguna arista | 1.381 | **185** |
+| Aristas de wikilink | 437 | **1.228** |
+| Pares casi duplicados (trigramas > 0.6, mismo tipo) | 322 | 292 |
+| …de ellos, singular/plural | 59 | **3** |
+| Entidades con nombre de índice/MOC | 58 | 24 |
+| Notas con tipo asignado | 0 | 761 (682 apunte, 34 índice, 29 comandos…) |
+| Aristas `PREREQUISITE_OF` | 772 | 829 |
+| Entidades | 4.434 | 5.073 |
+| Candidatos de laguna (≥4 notas, sin nota propia por nombre de archivo o título) | 137 | 227 |
+
+**Incidencias durante la verificación (corregidas el mismo día):**
+- La limpieza excluyó toda la etiqueta `:Document` y dejó 317 entidades viejas que el LLM había
+  tipado `Document`. Al borrarlas cayeron también los nodos de 18 notas (los MOC e índices), que
+  el MERGE había fusionado con esas entidades por compartir nombre canónico. Se rehicieron las
+  aristas estructurales de las 762 notas (sin LLM): ninguna nota sin nodo, 1.228 wikilinks.
+- Los 11 nodos conservados por correcciones manuales arrastraban las fuentes viejas
+  (`Universidad MOC`: 193). Se recalcularon a partir de las aristas nota→entidad del re-escaneo.
+
+**Lo que sigue mal o se puede mejorar** (candidatos, no aprobados):
+1. **`PREREQUISITE_OF` sigue siendo ruido.** En una muestra de 25, unas 5 se sostienen y varias
+   van al revés (`SSMS → SQL Server`, `migrations → makemigrations`); 25 notas aportan 407 de
+   829. §3.3 ya no la usa para lagunas, pero ensucia el grafo que ven los agentes.
+2. **Fallos silenciosos de extracción.** 160 apuntes quedaron con 0 entidades. Al repetir los 34
+   de más de 1.000 caracteres: JSON cortado por el tope de 1.024 tokens (8 chunks), tipos
+   inventados (`Package`, `Location`, `Language`), negativas del modelo ("no puedo leer el
+   documento") y, en ~20 notas de clase, el modelo solo devuelve el MOC enlazado (que el filtro
+   descarta) e ignora el contenido. El parser convierte todo eso en `[]` sin registrarlo.
+3. **Mismo nombre en varios tipos.** 499 nombres canónicos existen en 2 o más tipos (1.122
+   nodos): `Django` es Technology, Organization y Project. Es polisemia permitida (doc 02), pero con
+   `llama3.2` es casi siempre ruido de tipo, y reparte las menciones de una misma cosa.
+4. **La señal de §3.3 necesita tres ajustes para ser justa:** comparar contra el nombre de
+   archivo y el título de la nota (el nombre canónico del nodo de nota incluye la carpeta, así
+   que `Django` parece no tener nota propia), agrupar por nombre sin importar el tipo, y excluir
+   palabras genéricas y nombres de la ontología (`Project`, `Task`, `Event`, `usuario`,
+   `sistema`, `backend`). De los 40 primeros candidatos, unos 25 son plausibles (PostgreSQL,
+   GitHub, Node.js, TypeScript, Pinecone, pgvector, Kali, MCP).
+5. **Alias sin unir:** `Postgres`/`PostgreSQL`, `Node`/`Node.js`, `git`/`GitHub` (este último
+   no debe unirse). Los pares restantes son sobre todo idioma (`repositories`/`repositorio`) y
+   compuestos (`concurrencia`/`control de concurrencia`), que no conviene fusionar por regla.
+6. **Calidad de entidades sueltas:** en una muestra de 40, ~la mitad son útiles; el resto son
+   frases (`see you later`), palabras genéricas (`artículo`, `Tutorial`), identificadores de
+   código (`UsuarioNoEncontrado`, `BusquedaSemanticaService` tipado `Event`) y erratas
+   (`embbedings`, `Etical hacking`).
+7. **Confianza sin señal:** 2.839 de 5.073 entidades tienen exactamente 0.8, el valor del
+   ejemplo del prompt (§3.8). Sigue sin poder usarse.
+8. **Colisión de etiquetas `Document`:** el LLM puede extraer una entidad tipo `Document` cuyo
+   nombre canónico coincida con el de una nota de la raíz del vault, y el MERGE las fusionaría
+   (pisando `sources` del nodo de nota). Hoy no hay ningún caso, pero el riesgo es estructural.
+9. **Co-ocurrencia topada:** la pasada final escribió exactamente 200 aristas, el tope
+   `COOCCURRENCE_MAX_PAIRS`; con el grafo completo hay más pares candidatos que el tope.
+
 ## 4. Fuera de alcance
 
 - Capa 2 (recomendaciones de mantenimiento del vault: ortografía, frontmatter, entidades a unir,
