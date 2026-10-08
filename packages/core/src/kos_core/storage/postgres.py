@@ -1641,11 +1641,17 @@ async def resolve_note_targets(
     archivo) es "Docker"; un `[[Carpeta/Nota]]` a la del `source_id`
     "Carpeta/Nota.md". Devuelve solo los destinos que resolvieron a UN documento
     — un título ambiguo (varias notas con el mismo nombre) se trata como link
-    colgante (métrica doc 12 §10.7), no se adivina."""
+    colgante (métrica doc 12 §10.7), no se adivina.
+
+    El `title` no siempre es el stem: una nota con H1 o frontmatter propio
+    (`_MOCs/Universidad MOC.md` → "🎓 Universidad — MOC") solo se encuentra por
+    el último segmento del `source_id`, que es como la enlaza `[[Universidad MOC]]`
+    (254 enlaces colgantes en el vault real hasta el 2026-10-07)."""
     if not targets:
         return {}
     uniq = list(dict.fromkeys(t.strip() for t in targets if t and t.strip()))
     source_id_guesses = [*uniq, *(f"{t}.md" for t in uniq)]
+    _source_id_basename = func.regexp_replace(documents_table.c.source_id, "^.*/", "")
     query = select(
         documents_table.c.doc_id,
         documents_table.c.title,
@@ -1653,7 +1659,9 @@ async def resolve_note_targets(
     ).where(
         documents_table.c.connector == connector,
         documents_table.c.deleted_at.is_(None),
-        (documents_table.c.title.in_(uniq)) | (documents_table.c.source_id.in_(source_id_guesses)),
+        (documents_table.c.title.in_(uniq))
+        | (documents_table.c.source_id.in_(source_id_guesses))
+        | (_source_id_basename.in_(source_id_guesses)),
     )
     async with engine.connect() as conn:
         rows = [dict(r) for r in (await conn.execute(query)).mappings().all()]
@@ -1661,8 +1669,11 @@ async def resolve_note_targets(
     by_target: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         keys = {row["title"], row["source_id"]}
-        if row["source_id"].endswith(".md"):
-            keys.add(row["source_id"][:-3])
+        basename = row["source_id"].rsplit("/", 1)[-1]
+        keys.add(basename)
+        for key in (row["source_id"], basename):
+            if key.endswith(".md"):
+                keys.add(key[:-3])
         for target in uniq:
             if target in keys:
                 by_target.setdefault(target, []).append(row)

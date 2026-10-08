@@ -224,6 +224,18 @@ comparada con lo que esas notas aportan hoy al grafo. 28 notas comparables (2 si
 - Una enumeración todavía se lee a veces como prerrequisitos ("No supervisado": 5 aristas,
   1 ciclo), aunque mucho menos que antes.
 
+**Filtro de índices enlazados (2026-10-07).** Medido sobre el grafo actual: 706 entidades
+coinciden con un wikilink de su propia nota, pero solo 241 son MOC; las otras 465 son conceptos
+con nota propia (`django`, `docker`, `owasp`) y no deben perderse. Por eso el filtro descarta
+solo las entidades cuyo nombre coincide con un destino de tipo `indice` (clasificado con el
+mismo clasificador determinista de §3.2a, sin LLM). Al medirlo apareció un bug previo:
+`resolve_note_targets` no encontraba notas cuyo `title` no es el nombre del archivo
+(`_MOCs/Universidad MOC.md` tiene título "🎓 Universidad — MOC"), así que esos wikilinks quedaban
+colgantes. Ahora también resuelve por el nombre del archivo y sigue sin adivinar los ambiguos.
+Resultado en modo lectura: los wikilinks resueltos pasan de 651 a 1.223 de 1.767, el filtro
+descarta 242 entidades (todas nombres de índice) y no se escapa ningún MOC. Las aristas
+estructurales nuevas aparecen con el re-escaneo de §3.7.
+
 ## 4. Fuera de alcance
 
 - Capa 2 (recomendaciones de mantenimiento del vault: ortografía, frontmatter, entidades a unir,

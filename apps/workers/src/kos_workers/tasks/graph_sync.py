@@ -51,6 +51,7 @@ from kos_workers.pipeline.entity_variants import differs_only_in_digits, plural_
 from kos_workers.pipeline.extraction_text import normalize_for_extraction
 from kos_workers.pipeline.note_kind import (
     APUNTE,
+    INDICE,
     allows_entity,
     allows_relation,
     classify_note,
@@ -585,6 +586,7 @@ async def _extract_entities_and_relations(
     generate_entities: AsyncGenerate,
     generate_relations: AsyncGenerate,
     note_kind: str = APUNTE,
+    excluded_names: frozenset[str] = frozenset(),
 ) -> tuple[list[EntityCandidate], list[RelationCandidate]]:
     """s7 → s8 por chunk (doc 12 §5), llamando al LLM directamente (mismo
     estilo que `tasks/enrich.py`) — reemplaza la versión anterior que corría
@@ -592,7 +594,10 @@ async def _extract_entities_and_relations(
 
     doc 16 §3.2: el tipo de nota decide qué se extrae (`extraction_policy`) y los
     prompts reciben el texto normalizado (`normalize_for_extraction`); la
-    evidencia sigue apuntando a los chunks originales."""
+    evidencia sigue apuntando a los chunks originales.
+
+    `excluded_names` (canonicalizados, ver `_linked_index_names`) descarta las
+    entidades que solo son el nombre de un índice enlazado desde la nota."""
     policy = extraction_policy(note_kind)
     if not policy.run_llm:
         return [], []
@@ -607,6 +612,8 @@ async def _extract_entities_and_relations(
             continue
         for entity in parse_entities(await generate_entities(entities_prompt)):
             if not allows_entity(policy, entity.type):
+                continue
+            if canonicalize(entity.name) in excluded_names:
                 continue
             all_entities.append(entity.model_copy(update={"chunk_ids": [chunk_id]}))
     entities = _merge_entities_by_canonical_name(all_entities)
@@ -645,6 +652,35 @@ def _classify_document(
     )
 
 
+async def _linked_index_names(engine: AsyncEngine, document: dict[str, Any]) -> frozenset[str]:
+    """Nombres canonicalizados de las notas índice (MOC) que esta nota enlaza.
+
+    doc 16 §3.9: el LLM extrae `Universidad MOC` como entidad en las notas que lo
+    enlazan, y esa conexión ya la da la arista estructural del wikilink. Solo se
+    filtran los destinos de tipo `indice`: en el vault real, 465 de las 706
+    entidades que coinciden con un wikilink de su nota son conceptos con nota
+    propia (`django`, `docker`) y esas se conservan. El tipo del destino sale del
+    mismo clasificador determinista, sin LLM."""
+    links = [str(x) for x in (document.get("links") or [])]
+    if not links:
+        return frozenset()
+    resolved = await resolve_note_targets(engine, connector=document["connector"], targets=links)
+    names: set[str] = set()
+    for target, row in resolved.items():
+        target_doc_id = uuid.UUID(str(row["doc_id"]))
+        loaded = await _load_document_chunks(engine, target_doc_id)
+        if loaded is None:
+            continue
+        title, chunks = loaded
+        target_document = await get_document(engine, target_doc_id)
+        if _classify_document(target_document, title, chunks) != INDICE:
+            continue
+        names.add(canonicalize(target.rsplit("/", 1)[-1]))
+        if title:
+            names.add(canonicalize(title))
+    return frozenset(names)
+
+
 async def _sync_graph(
     doc_id: uuid.UUID,
     *,
@@ -663,12 +699,18 @@ async def _sync_graph(
     _title, chunks = loaded
     document = await get_document(engine, doc_id)
     note_kind = _classify_document(document, _title, chunks)
+    excluded_names = (
+        await _linked_index_names(engine, document)
+        if document is not None and extraction_policy(note_kind).run_llm
+        else frozenset()
+    )
 
     entities, relations = await _extract_entities_and_relations(
         chunks,
         generate_entities=generate_entities,
         generate_relations=generate_relations,
         note_kind=note_kind,
+        excluded_names=excluded_names,
     )
     # s9: boost por alias ya aplicado en _resolve_entity/_boosted_confidence al
     # fusionar con lo existente; aquí solo se normalizan las candidatas nuevas.

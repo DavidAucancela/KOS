@@ -2,6 +2,7 @@ import uuid
 
 import pytest
 
+from kos_core.ontology import canonicalize
 from kos_core.schemas import EntityCandidate
 from kos_core.storage import neo4j as neo4j_module
 from kos_workers.celery_app import app
@@ -411,6 +412,80 @@ async def test_extract_entities_and_relations_pide_relaciones_si_el_chunk_mencio
     assert len(entities) == 2
     assert len(relations) == 1
     assert relations[0].chunk_ids == [chunk_id]
+
+
+async def test_extract_entities_and_relations_descarta_nombres_excluidos() -> None:
+    """doc 16 §3.9: el nombre de un índice enlazado no entra como entidad, y sin
+    él tampoco se piden relaciones que lo usen."""
+    chunk_id = uuid.uuid4()
+    entities_json = (
+        '[{"name": "Universidad MOC", "type": "Concept", "confidence": 0.8}, '
+        '{"name": "FastAPI", "type": "Technology", "confidence": 0.8}]'
+    )
+
+    async def generate_entities(prompt: str) -> str:
+        return entities_json
+
+    async def generate_relations(prompt: str) -> str:
+        raise AssertionError("con una sola entidad mencionada no debe pedirse relación")
+
+    entities, relations = await graph_sync_module._extract_entities_and_relations(
+        [(chunk_id, "Ver [[Universidad MOC]]. FastAPI es un framework.")],
+        generate_entities=generate_entities,
+        generate_relations=generate_relations,
+        excluded_names=frozenset({canonicalize("Universidad MOC")}),
+    )
+
+    assert [entity.name for entity in entities] == ["FastAPI"]
+    assert relations == []
+
+
+async def test_linked_index_names_solo_incluye_destinos_indice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Un `[[Django]]` a una nota de concepto se conserva; solo el MOC se filtra."""
+    moc_id, concept_id = uuid.uuid4(), uuid.uuid4()
+    linked = {
+        "Carpeta/Universidad MOC": {"doc_id": moc_id, "title": "Universidad MOC"},
+        "Django": {"doc_id": concept_id, "title": "Django"},
+    }
+
+    async def fake_resolve(engine: object, *, connector: str, targets: list[str]) -> dict:
+        assert connector == "obsidian"
+        return {target: row for target, row in linked.items() if target in targets}
+
+    async def fake_load(engine: object, doc_id: uuid.UUID) -> tuple:
+        if doc_id == moc_id:
+            return "Universidad MOC", [(uuid.uuid4(), "- [[A]]\n- [[B]]")]
+        return "Django", [(uuid.uuid4(), "Django es un framework web de Python.")]
+
+    async def fake_get_document(engine: object, doc_id: uuid.UUID) -> dict:
+        source_id = "Carpeta/Universidad MOC.md" if doc_id == moc_id else "Django.md"
+        links = ["A", "B"] if doc_id == moc_id else []
+        return {"source_id": source_id, "links": links, "source_metadata": {}}
+
+    monkeypatch.setattr(graph_sync_module, "resolve_note_targets", fake_resolve)
+    monkeypatch.setattr(graph_sync_module, "_load_document_chunks", fake_load)
+    monkeypatch.setattr(graph_sync_module, "get_document", fake_get_document)
+
+    names = await graph_sync_module._linked_index_names(
+        object(), {"connector": "obsidian", "links": list(linked)}
+    )
+
+    assert names == frozenset({canonicalize("Universidad MOC")})
+
+
+async def test_linked_index_names_sin_links_no_consulta(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def unreachable(*args: object, **kwargs: object) -> dict:
+        raise AssertionError("sin wikilinks no hay nada que resolver")
+
+    monkeypatch.setattr(graph_sync_module, "resolve_note_targets", unreachable)
+
+    names = await graph_sync_module._linked_index_names(
+        object(), {"connector": "obsidian", "links": []}
+    )
+
+    assert names == frozenset()
 
 
 @pytest.fixture(autouse=True)
