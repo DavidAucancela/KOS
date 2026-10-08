@@ -1,6 +1,6 @@
 # 13 — Interfaz de usuario
 
-**Estado:** 🟡 Borrador, parcialmente implementado · **Última actualización:** 2026-09-13 ·
+**Estado:** 🟡 Borrador, parcialmente implementado · **Última actualización:** 2026-10-08 ·
 **Habilita:** mejora sobre la UI ya habilitada por
 [01 — Arquitectura general](01-arquitectura-general.md) (dominio 10) y
 [10 — Estructura del proyecto](10-estructura-del-proyecto.md) §4
@@ -502,8 +502,162 @@ fuentes registradas todavía", con la acción "Registrar fuente" apuntando al fo
 | §9 | Toasts, estado vacío, estado de error, avisos del Recomendador | 🟡 diseño |
 | §10 | Visibilidad de `create_note`/`create_folder`; confirmación de `update_note` vía `note_update_proposals` (mirror de `memory_proposals`) | 🟡 diseño |
 | §11 | `features/sources/`: listar, registrar, sincronizar fuentes | 🟡 diseño |
+| §13 | Grafo: mapa de comunidades (Louvain en la API) y entrada a cada grupo | 🟡 diseño (2026-10-08) |
 
 Ninguno de los cuatro cambia el layout de cuatro zonas ni el stack (regla de §1). Las cuatro
 secciones ya tienen su forma final (§10.2 se resolvió el 2026-09-13: reusar el patrón
 `memory_proposals` completo — tabla, servicio, rutas y panel — en vez de una confirmación armada
 en el frontend) y pueden wireframearse tal cual están escritas acá.
+
+## 13. Grafo: vista por comunidades
+
+**Estado: diseño (2026-10-08), sin construir.** Pedido del usuario tras el re-escaneo completo del
+grafo (doc 16 §3.10): ver la estructura del grafo entero, agrupada por temas, en vez de solo el
+puñado de nodos más conectados.
+
+### 13.1 Problema
+
+La vista "Grafo" de hoy pide `subgraph` con `limit: 20` (`useGraph.ts`). La plantilla acepta como
+mucho 100 nodos (`GraphQueryRequest.limit`). Después del re-escaneo el grafo tiene **5.850 nodos y
+22.124 aristas activas**, así que la vista muestra un 0,3 % del grafo, siempre los mismos hubs (MOC,
+`Python`, `Docker`). Pintar el grafo entero en SVG tampoco sirve: con miles de nodos el layout de
+fuerzas se vuelve una bola ilegible y lenta, que es justo lo que §5 evita.
+
+Lo que falta es un **nivel intermedio**: ver primero los grupos temáticos y entrar a uno solo.
+
+### 13.2 Medición sobre el grafo real (2026-10-08)
+
+Se corrió Louvain (`networkx.community.louvain_communities`, `seed=42`, peso = número de aristas
+entre el par) sobre el grafo local con tres variantes de aristas:
+
+| Aristas usadas | Comunidades | Con ≥5 miembros | Sueltas (1 nodo) | Modularidad | Tiempo |
+|---|---|---|---|---|---|
+| Todas | 210 | 22 | 187 | 0,717 | 0,39 s |
+| **Sin `obsidian.shared-tag`** | 282 | **44** | 227 | **0,781** | 0,38 s |
+| Solo entidad↔entidad (sin notas) | 2.422 | 81 | 2.227 | 0,875 | 0,30 s |
+
+- **Sin `shared-tag` es la mejor variante.** Esas aristas son el 35 % del total (7.793), unen todas
+  las notas de una etiqueta entre sí y funden temas distintos. Sin ellas salen 44 grupos útiles en
+  vez de 22.
+- **Quitar las notas rompe el grafo**: 2.227 entidades quedan sueltas, porque muchas solo se unen
+  a otras a través de su nota. Las notas se quedan.
+- Los grupos son reconocibles a simple vista. Por ejemplo: ciberseguridad/EHE (264 y 365
+  miembros), teoría de colas/SIMAN (228), Django + React + Angular (340), IA/LLM y Ollama (223),
+  machine learning (173), inglés (292).
+- **Ruido conocido:** el grupo más grande (401) es el de los MOC e índices. Junta notas de temas
+  distintos porque enlazan a todo. Ver §13.7.
+- El cálculo tarda menos de medio segundo. No hace falta precalcularlo ni guardarlo en el grafo.
+
+### 13.3 Dónde se calcula: en la API, con `networkx`
+
+- **Neo4j community no trae GDS**, y APOC core no tiene Louvain. No hay forma de pedirle las
+  comunidades a la base.
+- **En el navegador no**: haría falta bajar las 22.000 aristas y traer una librería de grafos
+  (graphology), justo lo que la regla de §1 evita. La UI solo recibe lo que va a pintar.
+- **En la API**, `graph_service.communities()`:
+  1. lee nodos y aristas activas (`rejected` excluidas, `obsidian.shared-tag` excluidas),
+  2. arma un grafo no dirigido con peso,
+  3. corre Louvain con semilla fija, para que dos cargas seguidas den los mismos grupos,
+  4. y guarda el resultado en memoria del proceso durante 10 minutos. El botón "Recalcular" lo
+     fuerza.
+
+  Esto suma la dependencia `networkx` a `apps/api`: Python puro, sin binarios, unos 2 MB.
+- **ADR-0001:** las aristas se filtran por `extracted_by`, igual que hace doc 16. No se usa nada
+  propio de Obsidian, como las carpetas del vault. El nombre de cada grupo sale del grafo (§13.4),
+  así que la vista funciona igual con cualquier conector.
+
+### 13.4 API: dos plantillas nuevas en `POST /v1/graph/query`
+
+Se respeta el set cerrado de plantillas de doc 06 §2: no se abre Cypher libre ni se crea un
+endpoint aparte.
+
+**`communities`** devuelve el mapa:
+
+```json
+{
+  "template": "communities",
+  "communities": [
+    {
+      "id": "<id del nodo ancla>",
+      "size": 340,
+      "top_nodes": [GraphNode, ...],
+      "type_counts": {"Technology": 120, "Document": 61, ...}
+    }
+  ],
+  "community_links": [{"source": "<id>", "target": "<id>", "weight": 37}],
+  "unclustered": 227,
+  "computed_at": "2026-10-08T12:00:00Z"
+}
+```
+
+- **`id` de comunidad = id de su nodo de mayor grado**, el "ancla". Así el id sale del propio grafo
+  y no cambia mientras ese nodo siga siendo el centro del grupo. No hace falta versionar el cálculo.
+- `top_nodes` son los 5 miembros de mayor grado. Hacen de nombre del grupo en la UI.
+- Solo se devuelven los grupos con 5 miembros o más (`min_size`). Los demás se cuentan en
+  `unclustered`.
+- `community_links` trae, para cada grupo, como mucho sus 3 enlaces más pesados con otros grupos.
+  Si se trajeran todos, el mapa volvería a ser una bola.
+
+**`community_members`** recibe `node_id` (el ancla) y `limit` (hasta 200 en esta plantilla).
+Devuelve `nodes` + `relations` con la misma forma que `subgraph`: los miembros de mayor grado y las
+relaciones activas entre ellos, incluidas las `shared-tag`, porque aquí ya no ensucian. Si el ancla
+ya no pertenece a ningún grupo tras recalcular, responde 404 y la UI vuelve al mapa.
+
+doc 06 §2 se actualiza en el mismo PR que construya esto, sumando las dos plantillas a la lista.
+
+### 13.5 Interacción
+
+El toggle de `GraphPage` pasa de "Grafo / Tabla" a **"Grafo / Comunidades / Tabla"**:
+
+1. **Mapa.** Cada comunidad es un círculo:
+   - el área es proporcional al tamaño,
+   - el color sale de una paleta por índice,
+   - la etiqueta muestra los 2 o 3 primeros nombres de `top_nodes`.
+
+   Las líneas entre círculos son los `community_links`, con grosor según el peso. Funcionan el
+   mismo zoom, pan y arrastre que en `GraphCanvas`. Abajo se muestra un texto como
+   "227 nodos sin grupo".
+2. **Panel lateral al pasar el cursor o seleccionar:** tamaño, reparto por tipo (`type_counts`) y
+   los primeros miembros.
+3. **Entrar.** Al hacer clic en un círculo se pide `community_members` y se abre la vista
+   **"Grafo"** de siempre, con esos nodos. Arriba aparece la ruta "Comunidades › Django, React,
+   Angular" para volver.
+
+   Dentro, todo funciona como hoy: el vecindario al hacer clic, la corrección inline, el modo
+   "Resaltar camino" y los colores por tipo. Las correcciones disparan `graph.updated`, pero el mapa
+   no se recalcula solo; se refresca al volver a él o con "Recalcular". Así el mapa no se mueve
+   mientras el usuario está corrigiendo dentro de un grupo.
+
+### 13.6 Implementación
+
+- **Backend:**
+  - `graph_service.communities()` y `community_members()`;
+  - dos lecturas nuevas en `neo4j_storage`;
+  - las dos plantillas en `routes/graph.py`;
+  - los esquemas en `kos_core.schemas.graph` (`CommunityOut`, `CommunityLink` y campos opcionales
+    nuevos en `GraphQueryResponse`).
+- **Frontend:** `src/features/graph/`:
+  - `CommunityMap.tsx` (nuevo, mismo criterio que §5.3: `d3-force` para la física y SVG de React
+    para el render);
+  - `useGraph.ts` con `communities` / `openCommunity`;
+  - el toggle en `GraphPage.tsx`;
+  - regenerar `src/api/schema.d.ts`.
+- **Tests:**
+  - servicio: dos cliques unidas por una arista dan 2 comunidades con su ancla; las `shared-tag` no
+    cuentan; los grupos menores que `min_size` van a `unclustered`;
+  - ruta: las dos plantillas y el 404 de un ancla desconocida;
+  - UI: el mapa pinta un círculo por grupo, el clic abre los miembros y la ruta vuelve al mapa.
+
+### 13.7 Riesgos y fuera de alcance
+
+- **Los MOC funden temas** (el grupo de 401 de §13.2). Primera mitigación, barata: excluir del
+  cálculo las notas con `note_kind = indice` (doc 16 §3.9), que es un atributo genérico del
+  documento y no una regla de Obsidian. Se mide antes de decidir. Si empeora, se dejan como están.
+- **El ruido de entidades** (doc 16 §3.10, punto 6) también aparece aquí: frases y palabras
+  genéricas dentro de los grupos. La vista no lo arregla, pero lo hace visible, y eso ayuda a
+  corregir.
+- **Fuera de alcance:**
+  - poner nombre a los grupos con el LLM (posible en una fase siguiente);
+  - guardar la comunidad como propiedad del nodo;
+  - usar las comunidades en el Recomendador o en la recuperación de contexto;
+  - pintar los 5.850 nodos a la vez.
