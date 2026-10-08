@@ -502,7 +502,7 @@ fuentes registradas todavía", con la acción "Registrar fuente" apuntando al fo
 | §9 | Toasts, estado vacío, estado de error, avisos del Recomendador | 🟡 diseño |
 | §10 | Visibilidad de `create_note`/`create_folder`; confirmación de `update_note` vía `note_update_proposals` (mirror de `memory_proposals`) | 🟡 diseño |
 | §11 | `features/sources/`: listar, registrar, sincronizar fuentes | 🟡 diseño |
-| §13 | Grafo: mapa de comunidades (Louvain en la API) y entrada a cada grupo | 🟡 diseño (2026-10-08) |
+| §13 | Grafo: mapa de comunidades (Louvain en la API) y entrada a cada grupo | 🟢 diseño aprobado (2026-10-08) |
 
 Ninguno de los cuatro cambia el layout de cuatro zonas ni el stack (regla de §1). Las cuatro
 secciones ya tienen su forma final (§10.2 se resolvió el 2026-09-13: reusar el patrón
@@ -511,7 +511,8 @@ en el frontend) y pueden wireframearse tal cual están escritas acá.
 
 ## 13. Grafo: vista por comunidades
 
-**Estado: diseño (2026-10-08), sin construir.** Pedido del usuario tras el re-escaneo completo del
+**Estado: diseño aprobado (2026-10-08).** Decisiones elegidas por el usuario: cálculo en la API
+(§13.3), dos plantillas en la consulta existente (§13.4) y notas índice siempre excluidas (§13.7). Pedido del usuario tras el re-escaneo completo del
 grafo (doc 16 §3.10): ver la estructura del grafo entero, agrupada por temas, en vez de solo el
 puñado de nodos más conectados.
 
@@ -535,6 +536,7 @@ entre el par) sobre el grafo local con tres variantes de aristas:
 | Todas | 210 | 22 | 187 | 0,717 | 0,39 s |
 | **Sin `obsidian.shared-tag`** | 282 | **44** | 227 | **0,781** | 0,38 s |
 | Solo entidad↔entidad (sin notas) | 2.422 | 81 | 2.227 | 0,875 | 0,30 s |
+| **Sin `shared-tag` ni notas índice** (elegida) | 383 | **50** | 301 | **0,808** | <0,5 s |
 
 - **Sin `shared-tag` es la mejor variante.** Esas aristas son el 35 % del total (7.793), unen todas
   las notas de una etiqueta entre sí y funden temas distintos. Sin ellas salen 44 grupos útiles en
@@ -555,7 +557,8 @@ entre el par) sobre el grafo local con tres variantes de aristas:
 - **En el navegador no**: haría falta bajar las 22.000 aristas y traer una librería de grafos
   (graphology), justo lo que la regla de §1 evita. La UI solo recibe lo que va a pintar.
 - **En la API**, `graph_service.communities()`:
-  1. lee nodos y aristas activas (`rejected` excluidas, `obsidian.shared-tag` excluidas),
+  1. lee nodos y aristas activas (`rejected` excluidas, `obsidian.shared-tag` excluidas) y deja
+     fuera los nodos con `note_kind = 'indice'` (§13.7),
   2. arma un grafo no dirigido con peso,
   3. corre Louvain con semilla fija, para que dos cargas seguidas den los mismos grupos,
   4. y guarda el resultado en memoria del proceso durante 10 minutos. El botón "Recalcular" lo
@@ -650,9 +653,13 @@ El toggle de `GraphPage` pasa de "Grafo / Tabla" a **"Grafo / Comunidades / Tabl
 
 ### 13.7 Riesgos y fuera de alcance
 
-- **Los MOC funden temas** (el grupo de 401 de §13.2). Primera mitigación, barata: excluir del
-  cálculo las notas con `note_kind = indice` (doc 16 §3.9), que es un atributo genérico del
-  documento y no una regla de Obsidian. Se mide antes de decidir. Si empeora, se dejan como están.
+- **Los MOC funden temas** (el grupo de 401 de §13.2). **Decisión (2026-10-08): las notas con
+  `note_kind = 'indice'` quedan siempre fuera del cálculo.** Es un atributo genérico del nodo del
+  documento, no una regla de Obsidian. Medido: 50 grupos útiles en vez de 44, modularidad 0,808, y
+  el grupo de los MOC desaparece; sus temas se reparten en los grupos de cada materia. Los nodos sin
+  `note_kind` (grafos sincronizados antes del Sprint 27) no se excluyen. Queda algún residuo: la
+  *entidad* `Universidad MOC`, que extrajo el LLM y no es una nota, sigue en el grupo de teoría de
+  colas.
 - **El ruido de entidades** (doc 16 §3.10, punto 6) también aparece aquí: frases y palabras
   genéricas dentro de los grupos. La vista no lo arregla, pero lo hace visible, y eso ayuda a
   corregir.
