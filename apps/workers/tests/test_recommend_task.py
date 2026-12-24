@@ -11,12 +11,15 @@ from typing import Any
 import pytest
 
 from kos_agents.recommender import RecommenderAgent
+from kos_core.gaps import GapCandidate, NoteInfo
+from kos_core.schemas.agents import EvidenceRef
 from kos_core.storage import postgres as postgres_module
 from kos_core.storage import redis as redis_module
 from kos_core.storage import search as search_module
 from kos_core.storage.search import SearchHit
 from kos_workers.celery_app import app
 from kos_workers.tasks import recommend as recommend_module
+from kos_workers.tasks.gap_candidates import gap_evidence
 
 
 class _FakeSyncRedis:
@@ -183,16 +186,37 @@ class _FakeEngine:
         return None
 
 
-def _gap_candidate(**overrides: Any) -> dict[str, Any]:
-    base: dict[str, Any] = {
-        "node_id": "node-1",
-        "canonical_name": "docker",
-        "name": "Docker",
-        "confidence": 0.3,
-        "blocks": ["Kubernetes"],
-    }
-    base.update(overrides)
-    return base
+def _gap_candidate(node_id: str = "node-1", name: str = "Docker") -> GapCandidate:
+    return GapCandidate(
+        key=name.lower(),
+        name=name,
+        node_ids=[node_id],
+        doc_ids=[uuid.uuid4() for _ in range(5)],
+        total=5,
+        recent=2,
+    )
+
+
+def _fake_load(candidates: list[GapCandidate]) -> Any:
+    async def load(driver: Any, engine: Any) -> tuple[list[GapCandidate], dict[str, Any]]:
+        return candidates, {}
+
+    return load
+
+
+def _patch_gap_storage(monkeypatch: pytest.MonkeyPatch, *, this_week: int = 0) -> None:
+    async def fake_count(engine: Any, **kwargs: Any) -> int:
+        return this_week
+
+    async def fake_active_gap(engine: Any, **kwargs: Any) -> bool:
+        return False
+
+    async def fake_evidence(engine: Any, candidate: Any, notes: Any) -> list[EvidenceRef]:
+        return [EvidenceRef(doc_id=candidate.doc_ids[0], quote=candidate.name)]
+
+    monkeypatch.setattr(postgres_module, "count_recommendations_since", fake_count)
+    monkeypatch.setattr(postgres_module, "has_active_gap", fake_active_gap)
+    monkeypatch.setattr(recommend_module, "gap_evidence", fake_evidence)
 
 
 def _no_op_result(**overrides: Any) -> dict[str, Any]:
@@ -220,31 +244,23 @@ def _patch_infra(monkeypatch: pytest.MonkeyPatch) -> None:
         return []
 
     monkeypatch.setattr(postgres_module, "recent_seed_chunks", fake_recent_seed_chunks)
+    monkeypatch.setattr(recommend_module, "load_gaps", _fake_load([]))
+    _patch_gap_storage(monkeypatch)
 
 
 async def test_async_recommend_crea_una_recomendacion_por_candidato_nuevo(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`_async_recommend` (Sprint 23, doc 11 §4/§5) consulta
-    `gaps_by_prerequisite` y persiste una `Recommendation(type="gap")` real por
-    candidato nuevo, vía el `RecommenderAgent` real sobre MCP embebido (mismo
-    patrón que `kos.memory_learn`, Sprint 21) — probado acá con
-    `insert_recommendation` mockeado, sin Postgres/Neo4j/Ollama reales."""
+    """Una laguna (doc 16 §3.3) se persiste con su evidencia vía el
+    `RecommenderAgent` real sobre MCP embebido."""
     inserted: list[dict[str, Any]] = []
 
     async def fake_insert(engine: Any, **kwargs: Any) -> None:
         inserted.append(kwargs)
 
-    async def fake_gaps(driver: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        return [_gap_candidate()]
-
-    async def fake_has_pending(engine: Any, **kwargs: Any) -> bool:
-        return False
-
     monkeypatch.setattr(postgres_module, "insert_recommendation", fake_insert)
-    monkeypatch.setattr(postgres_module, "has_active_recommendation", fake_has_pending)
-    monkeypatch.setattr(recommend_module.neo4j_storage, "gaps_by_prerequisite", fake_gaps)
     _patch_infra(monkeypatch)
+    monkeypatch.setattr(recommend_module, "load_gaps", _fake_load([_gap_candidate()]))
 
     result = await recommend_module._async_recommend(
         node_ids=["node-1"], relation_ids=[], trace_id="trace-1"
@@ -255,80 +271,59 @@ async def test_async_recommend_crea_una_recomendacion_por_candidato_nuevo(
     assert call["type"] == "gap"
     assert call["target_entities"] == ["node-1"]
     assert call["source_event_id"] == "trace-1"
-    assert call["confidence"] == pytest.approx(0.7)  # 1.0 - 0.3
-    assert call["priority"] == 1  # len(blocks)
+    assert call["confidence"] == pytest.approx(0.65)
+    assert call["priority"] == 2
     assert "Docker" in call["title"]
+    assert call["evidence"]
 
 
-async def test_async_recommend_salta_candidatos_ya_pendientes(
+async def test_async_recommend_salta_lagunas_ya_registradas_o_sin_evidencia(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fail_insert(engine: Any, **kwargs: Any) -> None:
-        raise AssertionError("no debe reinsertar una laguna ya pendiente")
+        raise AssertionError("no debe insertar")
 
-    async def fake_gaps(driver: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        return [_gap_candidate()]
+    async def active_only_first(engine: Any, *, node_ids: list[str]) -> bool:
+        return node_ids == ["node-1"]
 
-    async def fake_has_pending(engine: Any, **kwargs: Any) -> bool:
-        return True
+    async def no_evidence(engine: Any, candidate: Any, notes: Any) -> list[EvidenceRef]:
+        return []
 
     monkeypatch.setattr(postgres_module, "insert_recommendation", fail_insert)
-    monkeypatch.setattr(postgres_module, "has_active_recommendation", fake_has_pending)
-    monkeypatch.setattr(recommend_module.neo4j_storage, "gaps_by_prerequisite", fake_gaps)
     _patch_infra(monkeypatch)
+    candidates = [_gap_candidate(), _gap_candidate(node_id="node-2", name="Redis")]
+    monkeypatch.setattr(recommend_module, "load_gaps", _fake_load(candidates))
+    monkeypatch.setattr(postgres_module, "has_active_gap", active_only_first)
+    monkeypatch.setattr(recommend_module, "gap_evidence", no_evidence)
 
     result = await recommend_module._async_recommend(
         node_ids=[], relation_ids=[], trace_id="trace-1"
     )
 
-    assert result == _no_op_result(candidates_found=1)
+    assert result == _no_op_result(candidates_found=2)
 
 
-async def test_async_recommend_respeta_el_tope_por_pasada(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("this_week", "expected"), [(0, 3), (2, 1), (3, 0)])
+async def test_async_recommend_respeta_el_tope_semanal(
+    monkeypatch: pytest.MonkeyPatch, this_week: int, expected: int
+) -> None:
     candidates = [_gap_candidate(node_id=f"node-{i}", name=f"Concepto {i}") for i in range(10)]
     inserted: list[dict[str, Any]] = []
 
     async def fake_insert(engine: Any, **kwargs: Any) -> None:
         inserted.append(kwargs)
 
-    async def fake_gaps(driver: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        return candidates
-
-    async def fake_has_pending(engine: Any, **kwargs: Any) -> bool:
-        return False
-
     monkeypatch.setattr(postgres_module, "insert_recommendation", fake_insert)
-    monkeypatch.setattr(postgres_module, "has_active_recommendation", fake_has_pending)
-    monkeypatch.setattr(recommend_module.neo4j_storage, "gaps_by_prerequisite", fake_gaps)
     _patch_infra(monkeypatch)
+    _patch_gap_storage(monkeypatch, this_week=this_week)
+    monkeypatch.setattr(recommend_module, "load_gaps", _fake_load(candidates))
 
     result = await recommend_module._async_recommend(
         node_ids=[], relation_ids=[], trace_id="trace-1"
     )
 
-    assert result == _no_op_result(
-        candidates_found=10,
-        recommendations_created=recommend_module.MAX_GAP_RECOMMENDATIONS_PER_RUN,
-    )
-    assert len(inserted) == recommend_module.MAX_GAP_RECOMMENDATIONS_PER_RUN
-
-
-async def test_async_recommend_sin_candidatos_no_crea_nada(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fail_insert(engine: Any, **kwargs: Any) -> None:
-        raise AssertionError("sin candidatos no debe invocar al RecommenderAgent")
-
-    async def fake_gaps(driver: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        return []
-
-    monkeypatch.setattr(postgres_module, "insert_recommendation", fail_insert)
-    monkeypatch.setattr(recommend_module.neo4j_storage, "gaps_by_prerequisite", fake_gaps)
-    _patch_infra(monkeypatch)
-
-    result = await recommend_module._async_recommend(
-        node_ids=[], relation_ids=[], trace_id="trace-1"
-    )
-
-    assert result == _no_op_result()
+    assert result == _no_op_result(candidates_found=10, recommendations_created=expected)
+    assert len(inserted) == expected
 
 
 def _seed_chunk(**overrides: Any) -> dict[str, Any]:
@@ -400,9 +395,6 @@ async def test_async_recommend_contradiccion_confirmada_crea_recomendacion(
     async def fake_insert(engine: Any, **kwargs: Any) -> None:
         inserted.append(kwargs)
 
-    async def fake_gaps(driver: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        return []
-
     seed = _seed_chunk()
     match = _match_hit()
 
@@ -427,7 +419,6 @@ async def test_async_recommend_contradiccion_confirmada_crea_recomendacion(
     monkeypatch.setattr(postgres_module, "has_active_recommendation", fake_has_pending)
     monkeypatch.setattr(postgres_module, "recent_seed_chunks", fake_seed_chunks)
     monkeypatch.setattr(search_module, "similarity_band_chunks", fake_band)
-    monkeypatch.setattr(recommend_module.neo4j_storage, "gaps_by_prerequisite", fake_gaps)
     monkeypatch.setattr(recommend_module, "OllamaLLMClient", lambda settings: _ConfirmingLLM())
 
     result = await recommend_module._async_recommend(
@@ -453,9 +444,6 @@ async def test_async_recommend_contradiccion_no_confirmada_no_crea_nada(
     async def fail_insert(engine: Any, **kwargs: Any) -> None:
         raise AssertionError("un veredicto negativo no debe crear una recomendación")
 
-    async def fake_gaps(driver: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        return []
-
     seed = _seed_chunk()
     match = _match_hit()
 
@@ -473,7 +461,6 @@ async def test_async_recommend_contradiccion_no_confirmada_no_crea_nada(
     monkeypatch.setattr(postgres_module, "has_active_recommendation", fake_has_pending)
     monkeypatch.setattr(postgres_module, "recent_seed_chunks", fake_seed_chunks)
     monkeypatch.setattr(search_module, "similarity_band_chunks", fake_band)
-    monkeypatch.setattr(recommend_module.neo4j_storage, "gaps_by_prerequisite", fake_gaps)
 
     result = await recommend_module._async_recommend(
         node_ids=[], relation_ids=[], trace_id="trace-1"
@@ -488,9 +475,6 @@ async def test_async_recommend_contradiccion_sin_match_no_revisa_nada(
     async def fail_insert(engine: Any, **kwargs: Any) -> None:
         raise AssertionError("sin match en la banda no debe invocar al LLM ni crear nada")
 
-    async def fake_gaps(driver: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        return []
-
     seed = _seed_chunk()
 
     async def fake_seed_chunks(engine: Any, **kwargs: Any) -> list[dict[str, Any]]:
@@ -503,7 +487,6 @@ async def test_async_recommend_contradiccion_sin_match_no_revisa_nada(
     monkeypatch.setattr(postgres_module, "insert_recommendation", fail_insert)
     monkeypatch.setattr(postgres_module, "recent_seed_chunks", fake_seed_chunks)
     monkeypatch.setattr(search_module, "similarity_band_chunks", fake_band)
-    monkeypatch.setattr(recommend_module.neo4j_storage, "gaps_by_prerequisite", fake_gaps)
 
     result = await recommend_module._async_recommend(
         node_ids=[], relation_ids=[], trace_id="trace-1"
@@ -517,9 +500,6 @@ async def test_async_recommend_contradiccion_par_ya_pendiente_no_llama_al_llm(
 ) -> None:
     async def fail_insert(engine: Any, **kwargs: Any) -> None:
         raise AssertionError("un par ya pendiente no debe reinsertarse")
-
-    async def fake_gaps(driver: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        return []
 
     seed = _seed_chunk()
     match = _match_hit()
@@ -545,7 +525,6 @@ async def test_async_recommend_contradiccion_par_ya_pendiente_no_llama_al_llm(
     monkeypatch.setattr(postgres_module, "has_active_recommendation", fake_has_pending)
     monkeypatch.setattr(postgres_module, "recent_seed_chunks", fake_seed_chunks)
     monkeypatch.setattr(search_module, "similarity_band_chunks", fake_band)
-    monkeypatch.setattr(recommend_module.neo4j_storage, "gaps_by_prerequisite", fake_gaps)
     monkeypatch.setattr(recommend_module, "OllamaLLMClient", lambda settings: _FailingLLM())
 
     result = await recommend_module._async_recommend(
@@ -579,15 +558,12 @@ async def test_async_recommend_registra_la_pasada_como_ok_con_sus_conteos(
     """Sin este rastro, `kos_recommendations_created = 0` no distingue "corrió y no
     había nada nuevo" de "el disparo nunca llegó" (deuda técnica, Monitoreo)."""
 
-    async def fake_gaps(driver: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        return [_gap_candidate()]
-
     async def fake_has_pending(engine: Any, **kwargs: Any) -> bool:
         return True  # ya hay una pendiente: la pasada corre pero no crea nada
 
-    monkeypatch.setattr(postgres_module, "has_active_recommendation", fake_has_pending)
-    monkeypatch.setattr(recommend_module.neo4j_storage, "gaps_by_prerequisite", fake_gaps)
     _patch_infra(monkeypatch)
+    monkeypatch.setattr(recommend_module, "load_gaps", _fake_load([_gap_candidate()]))
+    monkeypatch.setattr(postgres_module, "has_active_gap", fake_has_pending)
     log = _patch_run_log(monkeypatch)
 
     await recommend_module._async_recommend(
@@ -608,11 +584,11 @@ async def test_async_recommend_registra_la_pasada_como_ok_con_sus_conteos(
 async def test_async_recommend_registra_el_error_y_lo_relanza(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def failing_gaps(driver: Any, **kwargs: Any) -> list[dict[str, Any]]:
+    async def failing_gaps(driver: Any, engine: Any) -> Any:
         raise RuntimeError("neo4j caído")
 
-    monkeypatch.setattr(recommend_module.neo4j_storage, "gaps_by_prerequisite", failing_gaps)
     _patch_infra(monkeypatch)
+    monkeypatch.setattr(recommend_module, "load_gaps", failing_gaps)
     log = _patch_run_log(monkeypatch)
 
     # El servidor MCP embebido envuelve el fallo en un ExceptionGroup (task group
@@ -637,9 +613,6 @@ async def test_async_recommend_sigue_aunque_falle_el_registro(
     async def fake_insert(engine: Any, **kwargs: Any) -> None:
         inserted.append(kwargs)
 
-    async def fake_gaps(driver: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        return [_gap_candidate()]
-
     async def fake_has_pending(engine: Any, **kwargs: Any) -> bool:
         return False
 
@@ -655,8 +628,8 @@ async def test_async_recommend_sigue_aunque_falle_el_registro(
     monkeypatch.setattr(postgres_module, "has_active_recommendation", fake_has_pending)
     monkeypatch.setattr(postgres_module, "start_cron_run", failing_start)
     monkeypatch.setattr(postgres_module, "finish_cron_run", fake_finish)
-    monkeypatch.setattr(recommend_module.neo4j_storage, "gaps_by_prerequisite", fake_gaps)
     _patch_infra(monkeypatch)
+    monkeypatch.setattr(recommend_module, "load_gaps", _fake_load([_gap_candidate()]))
 
     result = await recommend_module._async_recommend(
         node_ids=["node-1"], relation_ids=[], trace_id="trace-1"
@@ -676,3 +649,27 @@ def test_recommender_agent_importado_correctamente() -> None:
     # Guardarraíl: si alguien rompe el import (ej. mueve el módulo), este test
     # falla con un mensaje claro en vez de un traceback de import en otro test.
     assert RecommenderAgent is not None
+
+
+async def test_gap_evidence_cita_solo_notas_que_nombran_el_concepto(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate = _gap_candidate()
+    notes = {
+        str(doc_id): NoteInfo(doc_id=doc_id, title="Nota", source_id="n.md")
+        for doc_id in candidate.doc_ids
+    }
+
+    async def fake_chunks(engine: Any, doc_ids: list[uuid.UUID]) -> list[dict[str, Any]]:
+        texts = ["Usé Docker hoy."] * 4 + ["sin mención"]
+        return [
+            {"doc_id": doc_id, "chunk_id": uuid.uuid4(), "text": text}
+            for doc_id, text in zip(doc_ids, texts, strict=True)
+        ]
+
+    monkeypatch.setattr(postgres_module, "chunk_texts_for_docs", fake_chunks)
+
+    evidence = await gap_evidence(None, candidate, notes)
+
+    assert [item.doc_id for item in evidence] == candidate.doc_ids[:4]
+    assert all(item.chunk_id and "Docker" in (item.quote or "") for item in evidence)

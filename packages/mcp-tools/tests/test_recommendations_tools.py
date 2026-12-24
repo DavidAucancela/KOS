@@ -66,3 +66,27 @@ async def test_store_core_con_confirm_escribe(monkeypatch: pytest.MonkeyPatch) -
     assert call["target_entities"] == ["node-1", "node-2"]
     assert call["status"] == "pending"
     assert call["source_event_id"] == "trace-source"
+
+
+async def test_store_core_sin_evidencia_no_escribe(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail_insert(engine: Any, **kwargs: Any) -> None:
+        raise AssertionError("sin evidencia no se guarda (doc 16 §3.4)")
+
+    monkeypatch.setattr(postgres_module, "insert_recommendation", fail_insert)
+
+    result = await recommendations_tools._store_core(
+        None,
+        type="gap",
+        title="Título",
+        description="",
+        evidence=[],
+        target_entities=["node-1"],
+        confidence=0.5,
+        priority=0,
+        source_event_id=None,
+        confirm=True,
+        trace_id="trace-1",
+    )
+
+    assert result.approved is False
+    assert result.recommendation_id is None

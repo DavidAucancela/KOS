@@ -949,6 +949,56 @@ async def has_active_recommendation(
         return (await conn.execute(query)).first() is not None
 
 
+async def has_active_gap(engine: AsyncEngine, *, node_ids: list[str]) -> bool:
+    """Como `has_active_recommendation`, pero por solapamiento: una laguna agrupa
+    varios nodos del mismo nombre y ese conjunto puede crecer entre pasadas, sin que
+    por eso una laguna descartada deba volver."""
+    query = select(recommendations_table.c.target_entities).where(
+        recommendations_table.c.status.in_(["pending", "accepted", "dismissed"]),
+        recommendations_table.c.type == "gap",
+    )
+    async with engine.connect() as conn:
+        rows = (await conn.execute(query)).scalars().all()
+    wanted = set(node_ids)
+    return any(wanted & set(targets or []) for targets in rows)
+
+
+async def count_recommendations_since(engine: AsyncEngine, *, type: str, since: datetime) -> int:
+    query = (
+        select(func.count())
+        .select_from(recommendations_table)
+        .where(recommendations_table.c.type == type, recommendations_table.c.created_at >= since)
+    )
+    async with engine.connect() as conn:
+        return int((await conn.execute(query)).scalar_one())
+
+
+async def gap_note_rows(engine: AsyncEngine) -> list[dict[str, Any]]:
+    """Notas vivas con lo que necesita la señal de lagunas (doc 16 §3.3)."""
+    query = select(
+        documents_table.c.doc_id,
+        documents_table.c.title,
+        documents_table.c.source_id,
+        documents_table.c.doc_type,
+        documents_table.c.modified_at,
+    ).where(documents_table.c.deleted_at.is_(None))
+    async with engine.connect() as conn:
+        return [dict(row) for row in (await conn.execute(query)).mappings().all()]
+
+
+async def chunk_texts_for_docs(
+    engine: AsyncEngine, doc_ids: list[uuid_lib.UUID]
+) -> list[dict[str, Any]]:
+    """Chunks (con su texto) de esos documentos, para citar evidencia."""
+    query = (
+        select(chunks_table.c.doc_id, chunks_table.c.chunk_id, chunks_table.c.text)
+        .where(chunks_table.c.doc_id.in_(doc_ids))
+        .order_by(chunks_table.c.doc_id, chunks_table.c.position)
+    )
+    async with engine.connect() as conn:
+        return [dict(row) for row in (await conn.execute(query)).mappings().all()]
+
+
 async def update_recommendation_status(
     engine: AsyncEngine,
     recommendation_id: uuid_lib.UUID,

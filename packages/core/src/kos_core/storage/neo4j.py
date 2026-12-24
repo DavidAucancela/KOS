@@ -521,6 +521,39 @@ async def gaps_by_prerequisite(
         return [dict(record) async for record in result]
 
 
+async def mention_entities(driver: AsyncDriver) -> list[dict[str, Any]]:
+    """Entidades candidatas a laguna (doc 16 §3.3): todo nodo que no sea `Document`."""
+    query = (
+        "MATCH (n) WHERE NOT n:Document AND size(coalesce(n.sources, [])) > 0 "
+        "RETURN n.id AS node_id, n.canonical_name AS canonical_name, n.name AS name, "
+        "n.aliases AS aliases, n.sources AS sources"
+    )
+    async with driver.session() as session:
+        result = await session.run(query)
+        return [dict(record) async for record in result]
+
+
+async def note_kinds(driver: AsyncDriver) -> dict[str, str]:
+    """`doc_id` → tipo de nota (doc 16 §3.2a), desde los nodos de nota."""
+    query = (
+        "MATCH (d:Document) WHERE d.note_kind IS NOT NULL "
+        "UNWIND d.sources AS doc_id RETURN doc_id, d.note_kind AS note_kind"
+    )
+    async with driver.session() as session:
+        result = await session.run(query)
+        return {record["doc_id"]: record["note_kind"] async for record in result}
+
+
+async def set_extraction_issues(driver: AsyncDriver, *, doc_id: str, issues: list[str]) -> None:
+    """Qué falló al extraer esta nota; una lista vacía borra lo anterior."""
+    async with driver.session() as session:
+        await session.run(
+            "MATCH (d:Document) WHERE d.extracted_by = 'obsidian.note' AND $doc_id IN d.sources "
+            "SET d.extraction_issues = $issues",
+            {"doc_id": doc_id, "issues": issues or None},
+        )
+
+
 async def _retire_document_relations(driver: AsyncDriver, doc_id: str) -> int:
     """Saca `doc_id` de `sources[]` de toda relación que lo mencione y recalcula
     `confidence` con lo que sobrevive (doc 04 §5, fórmula decidida 2026-08-13:

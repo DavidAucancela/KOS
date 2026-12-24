@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -46,7 +47,7 @@ from kos_core.storage.postgres import (
     upsert_node_embedding,
 )
 from kos_workers.celery_app import app
-from kos_workers.pipeline._json_utils import EXTRACTION_MAX_TOKENS
+from kos_workers.pipeline._json_utils import EXTRACTION_MAX_TOKENS, extraction_problem
 from kos_workers.pipeline.entity_variants import differs_only_in_digits, plural_variants
 from kos_workers.pipeline.extraction_text import normalize_for_extraction
 from kos_workers.pipeline.note_kind import (
@@ -98,6 +99,10 @@ LLM_EXTRACTED_BY = "llm"
 # ninguna de las dos se sostiene y ambas pasan a `RELATED_TO`.
 DIRECTIONAL_RELATIONS = frozenset({"PREREQUISITE_OF"})
 CYCLE_FALLBACK_RELATION = "RELATED_TO"
+logger = logging.getLogger(__name__)
+
+# Desde este largo, una nota sin ninguna entidad se anota como problema de extracción.
+LONG_NOTE_CHARS = 1000
 
 AsyncGenerate = Callable[[str], Awaitable[str]]
 AsyncEmbed = Callable[[list[str]], Awaitable[list[list[float]]]]
@@ -587,6 +592,7 @@ async def _extract_entities_and_relations(
     generate_relations: AsyncGenerate,
     note_kind: str = APUNTE,
     excluded_names: frozenset[str] = frozenset(),
+    issues: list[str] | None = None,
 ) -> tuple[list[EntityCandidate], list[RelationCandidate]]:
     """s7 → s8 por chunk (doc 12 §5), llamando al LLM directamente (mismo
     estilo que `tasks/enrich.py`) — reemplaza la versión anterior que corría
@@ -610,7 +616,12 @@ async def _extract_entities_and_relations(
         entities_prompt = build_entities_prompt(chunk_text)
         if entities_prompt is None:
             continue
-        for entity in parse_entities(await generate_entities(entities_prompt)):
+        raw = await generate_entities(entities_prompt)
+        parsed = parse_entities(raw)
+        problem = extraction_problem(raw, valid_items=len(parsed))
+        if problem and issues is not None:
+            issues.append(f"entidades:{problem}")
+        for entity in parsed:
             if not allows_entity(policy, entity.type):
                 continue
             if canonicalize(entity.name) in excluded_names:
@@ -626,7 +637,12 @@ async def _extract_entities_and_relations(
         relations_prompt = build_relations_prompt(chunk_text, entity_names)
         if relations_prompt is None:
             continue
-        for relation in parse_relations(await generate_relations(relations_prompt), entity_names):
+        raw = await generate_relations(relations_prompt)
+        parsed_relations = parse_relations(raw, entity_names)
+        problem = extraction_problem(raw, valid_items=len(parsed_relations))
+        if problem and issues is not None:
+            issues.append(f"relaciones:{problem}")
+        for relation in parsed_relations:
             if not allows_relation(policy, relation.relation):
                 continue
             all_relations.append(relation.model_copy(update={"chunk_ids": [chunk_id]}))
@@ -705,13 +721,25 @@ async def _sync_graph(
         else frozenset()
     )
 
+    issues: list[str] = []
     entities, relations = await _extract_entities_and_relations(
         chunks,
+        issues=issues,
         generate_entities=generate_entities,
         generate_relations=generate_relations,
         note_kind=note_kind,
         excluded_names=excluded_names,
     )
+    # Una nota larga sin ninguna entidad es sospechosa aunque el JSON fuera válido.
+    if (
+        not entities
+        and extraction_policy(note_kind).run_llm
+        and sum(len(text) for _, text in chunks) >= LONG_NOTE_CHARS
+    ):
+        issues.append("nota_larga_sin_entidades")
+    if issues:
+        logger.warning("extraccion_incompleta doc_id=%s problemas=%s", doc_id, issues)
+
     # s9: boost por alias ya aplicado en _resolve_entity/_boosted_confidence al
     # fusionar con lo existente; aquí solo se normalizan las candidatas nuevas.
     normalized = apply_confidence_rules(
@@ -747,6 +775,9 @@ async def _sync_graph(
             note_kind=note_kind,
         )
 
+    if document is not None:
+        await neo4j_storage.set_extraction_issues(driver, doc_id=str(doc_id), issues=issues)
+
     # doc 12 §4: persiste qué nodos salieron de cada chunk — EntityCandidate.chunk_ids
     # es transitorio, esto es lo único que sobrevive para que la task de relaciones
     # cross-documento sepa, más tarde, a qué entidades corresponde este chunk.
@@ -762,6 +793,7 @@ async def _sync_graph(
         "doc_id": str(doc_id),
         "synced": True,
         "note_kind": note_kind,
+        "extraction_issues": issues,
         "entities": len(normalized),
         "relations": relations_written,
         "structural": structural,

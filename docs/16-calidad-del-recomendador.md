@@ -1,8 +1,8 @@
 # 16 — Calidad del Recomendador: señal de lagunas, notas desordenadas y medición (Sprint 27)
 
-**Estado:** 🔵 Aprobado parcialmente (2026-10-06): **§3.1 y §3.2 aprobadas** por el usuario, junto
-con la reconstrucción limpia del grafo (§3.7). §3.3–§3.6 siguen en borrador hasta su revisión. Habilita
-el Sprint 27 y la segunda ventana de medición de v1.0.
+**Estado:** 🟢 §3.1 y §3.2 aprobadas (2026-10-06) con la reconstrucción del grafo (§3.7).
+§3.3 (con los ajustes de §3.11), §3.4, §3.5 y el registro de fallos de extracción aprobadas e
+implementadas (2026-12-23). **§3.6 queda aplazada** por decisión del usuario.
 
 **Relación con otros documentos:** corrige y amplía [doc 11](11-recomendador-e-inteligencia-proactiva.md)
 §4 (definición de laguna), §5 (generación) y §10 (qué cuenta como útil); toca el pipeline de
@@ -299,6 +299,22 @@ respaldo previo, restaurado en una copia desechable; métricas completas en
    (pisando `sources` del nodo de nota). Hoy no hay ningún caso, pero el riesgo es estructural.
 9. **Co-ocurrencia topada:** la pasada final escribió exactamente 200 aristas, el tope
    `COOCCURRENCE_MAX_PAIRS`; con el grafo completo hay más pares candidatos que el tope.
+
+### 3.11 Ajustes aprobados a §3.3 y registro de fallos (2026-12-23)
+
+- **Nota propia:** se compara contra el nombre de archivo (sin carpeta) y el título, no contra el
+  nombre canónico del nodo de nota.
+- **Varios tipos:** las menciones se agrupan por nombre. La recomendación apunta a todos los nodos
+  del grupo, y se deduplica por solapamiento.
+- **Genéricos:** la lista vive en `kos_core/gaps.py` e incluye los nombres de la ontología.
+- **Índices y plantillas:** no cuentan como mención. Es más estricto que el "no proviene solo de"
+  de §3.3.
+- **Citas:** palabra completa (admite plural). Sin ninguna cita literal no hay recomendación.
+- **Fallos de extracción:** se guardan en `extraction_issues` del nodo de la nota, en el log y en
+  el progreso del re-escaneo (respuesta que no es JSON, elementos inválidos, nota de 1.000
+  caracteres o más sin entidades). Solo se anota al volver a extraer una nota: las 160 del
+  re-escaneo de octubre no quedan marcadas todavía.
+- **Demo:** `scripts/preview_gaps.py` (solo lectura).
 
 ## 4. Fuera de alcance
 

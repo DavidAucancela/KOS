@@ -142,6 +142,7 @@ async def _backfill(limit: int | None, only_failed: bool, progress_path: Path) -
             "ok",
             seconds=seconds,
             note_kind=result.get("note_kind"),
+            extraction_issues=result.get("extraction_issues", []),
             entities=result.get("entities", 0),
             relations=result.get("relations", 0),
         )

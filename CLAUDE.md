@@ -17,7 +17,10 @@ Se construye sobre **v0.5 — Orquestación de agentes** (cerrado 2026-08-16): P
 genera planes dinámicos), 6 agentes (Retrieval/Graph/Research/Memory/Writing/Learning) sobre 16
 herramientas MCP reales, planes auditables (`GET /v1/plans/{id}`).
 
-**Próximo paso**: no hay sprint numerado en curso. Orden vigente desde 2026-09-19: **monitoreo**
+**En curso (2026-12-23)**: Sprint 27 (doc 16), calidad del Recomendador. §3.1–§3.5 implementadas
+en `feat/sprint-27-reparar-confianza`; falta la segunda ventana de 4 semanas. §3.6 aplazada.
+
+**Próximo paso** (tras el Sprint 27): Orden vigente desde 2026-09-19: **monitoreo**
 (las métricas del Planner/agentes/Recomendador ya están en `/metrics`, doc 09 §6, incluida cada
 pasada del Recomendador — `kos_recommender_runs`) y **Railway fase D** (doc 14: migrar los datos
 locales — la infra real de la fase C está viva y verificada desde 2026-09-19, pero Supabase tiene
