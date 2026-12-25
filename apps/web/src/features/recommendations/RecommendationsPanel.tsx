@@ -48,6 +48,18 @@ function RecommendationCard({
         {item.description && (
           <p className="text-muted-foreground text-xs">{item.description}</p>
         )}
+        {(item.evidence ?? []).some((ref) => ref.quote) && (
+          <ul className="space-y-1.5">
+            {(item.evidence ?? [])
+              .filter((ref) => ref.quote)
+              .map((ref, index) => (
+                <li key={ref.chunk_id ?? index} className="border-l-2 pl-2 text-xs">
+                  <span className="font-medium">{ref.title ?? ref.source_id ?? "Nota"}</span>
+                  <p className="text-muted-foreground line-clamp-3">«{ref.quote}»</p>
+                </li>
+              ))}
+          </ul>
+        )}
         {resolved ? (
           item.dismissed_reason && (
             <p className="text-muted-foreground text-xs">Motivo: {item.dismissed_reason}</p>

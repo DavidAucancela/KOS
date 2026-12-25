@@ -125,6 +125,7 @@ class ObsidianConnector:
                 "content_hash": _sha256(text),
                 "doc_type": _doc_type(ref.source_id, frontmatter, tags),
                 "declared_kind": _declared_kind(frontmatter),
+                "file_modified_at": datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(),
             },
             fetched_at=datetime.now(UTC),
         )

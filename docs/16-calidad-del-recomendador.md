@@ -124,6 +124,11 @@ queda en el código, sin uso, por si `KNOWS`/`Person` llegan algún día.
 Medición del 2026-10-02 sin estos filtros: 169 candidatos. Los primeros: django (34 notas), React
 (24), Angular (21), nmap (15), OWASP (13), Docker Compose (11).
 
+**Enfoque (2026-12-24):** el usuario quiere lagunas sobre sus proyectos, no sobre herramientas
+genéricas. Con `KOS_GAP_FOCUS` (nombres separados por comas) solo esos temas son candidatos y
+además cuentan las notas que los llevan en el título o en la ruta. Vacío = cualquier concepto.
+No se usa el tipo `Project` del grafo: también marca así `Django` o `backend`.
+
 **Prioridad:** gana lo que creció recientemente, no el total histórico. Se ordena por menciones
 en notas modificadas en las últimas 4 semanas y luego por total. Así la recomendación responde a
 un cambio real del vault (meta de v1.0) y no es siempre "django".

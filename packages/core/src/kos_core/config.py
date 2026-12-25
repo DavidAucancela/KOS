@@ -88,6 +88,9 @@ class Settings(BaseSettings):
 
     # Autenticación (ADR-0010): lista `nombre:clave` separada por comas. Vacía =
     # solo conexiones locales, que es el modo local de siempre.
+    # Temas que siguen las lagunas (proyectos propios), separados por comas. Vacío =
+    # cualquier concepto (doc 16 §3.3).
+    kos_gap_focus: str = ""
     kos_api_keys: str = ""
     kos_rate_limit_per_minute: int = 120
     # Límite aparte y más estricto para lo que gasta LLM cloud por petición.

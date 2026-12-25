@@ -82,3 +82,19 @@ def test_cita_alrededor_de_la_mencion_o_nada() -> None:
     assert quote_around("nada que ver", ["redis"]) is None
     assert quote_around("Subido a GitHub", ["git"]) is None
     assert quote_around("Varios LLMs locales", ["llm"]) is not None
+
+
+def test_con_enfoque_solo_salen_esos_temas_y_cuentan_nombre_y_ruta() -> None:
+    notes = [
+        *_notes(1),
+        *(NoteInfo(doc_id=uuid.uuid4(), source_id=f"Work/Atlas/{i}.md") for i in range(3)),
+    ]
+    entities = [_entity("Atlas", notes[:1], "a"), _entity("Docker", notes, "b")]
+    [gap] = rank_gaps(entities, notes, now=NOW, focus=["Atlas"])
+    assert (gap.name, gap.total, gap.node_ids) == ("Atlas", 4, ["a"])
+
+
+def test_con_enfoque_el_guion_no_impide_reconocer_la_nota_propia() -> None:
+    notes = [*_notes(4), NoteInfo(doc_id=uuid.uuid4(), source_id="p/LLM-Observatory.md")]
+    entities = [_entity("LLM Observatory", notes[:4])]
+    assert rank_gaps(entities, notes, now=NOW, focus=["LLM Observatory"]) == []

@@ -6,6 +6,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from kos_core.config import get_settings
 from kos_core.gaps import GapCandidate, NoteInfo, quote_around, rank_gaps
 from kos_core.schemas.agents import EvidenceRef
 from kos_core.storage import neo4j as neo4j_storage
@@ -23,7 +24,12 @@ async def load_gaps(
         NoteInfo(**row, note_kind=kinds.get(str(row["doc_id"])))
         for row in await postgres_storage.gap_note_rows(engine)
     ]
-    ranked = rank_gaps(entities, notes, now=now or datetime.now(UTC))
+    ranked = rank_gaps(
+        entities,
+        notes,
+        now=now or datetime.now(UTC),
+        focus=get_settings().kos_gap_focus.split(","),
+    )
     return ranked, {str(note.doc_id): note for note in notes}
 
 
