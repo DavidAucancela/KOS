@@ -25,6 +25,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -839,7 +840,15 @@ async def _async_graph_sync(doc_id: uuid.UUID) -> dict[str, Any]:
         await engine.dispose()
 
 
-@app.task(name="kos.graph_sync")
+# Con varias notas a la vez, Ollama las encola y el timeout corre mientras esperan.
+# Sin reintento la nota quedaba fuera del grafo hasta que alguien la editara.
+# La tarea es idempotente (MERGE), así que repetirla es seguro.
+@app.task(
+    name="kos.graph_sync",
+    autoretry_for=(httpx.TransportError,),
+    retry_backoff=60,
+    max_retries=4,
+)
 def graph_sync(doc_id: str) -> dict[str, Any]:
     """Extrae entidades/relaciones y las sincroniza a Neo4j (idempotente por MERGE).
 
