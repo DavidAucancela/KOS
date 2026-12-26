@@ -47,6 +47,13 @@ async def _store_core(
     except ApprovalRequired as exc:
         return RecommendationStoreResult(approved=False, recommendation_id=None, message=str(exc))
 
+    if not evidence:
+        return RecommendationStoreResult(
+            approved=False,
+            recommendation_id=None,
+            message="rechazada: una recomendación sin evidencia no se guarda (doc 16 §3.4)",
+        )
+
     recommendation_id = uuid.uuid4()
     await postgres_storage.insert_recommendation(
         engine,

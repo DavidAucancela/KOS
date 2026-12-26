@@ -9,6 +9,11 @@
 > promoverlo a Aprobado espera a que el criterio de salida se confirme cumplido, no solo a que el
 > código esté terminado.
 
+> **Actualización Sprint 27 ([doc 16](16-calidad-del-recomendador.md), 2026-12-23).** Sustituye lo
+> que este documento dice de tres cosas: **laguna** es "concepto mencionado en 4 o más notas y sin
+> nota propia" (no baja confianza), con tope de 3 por semana (§4, §5); **toda recomendación lleva
+> `evidence[]`**; y **útil = `accepted`**, sin conteo pasivo de 7 días (§10).
+
 ## 1. Principio
 
 **El sistema genera valor sin que le hagas preguntas.** Hasta v0.5, todo lo que el sistema produce

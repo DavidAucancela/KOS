@@ -183,7 +183,13 @@ async def test_async_discover_respeta_el_tope_de_chunks_por_corrida(
     seen: list[str] = []
 
     async def fake_discover_for_chunk(
-        engine: Any, driver: Any, generate: Any, *, own_doc_id: str, chunk_id: str
+        engine: Any,
+        driver: Any,
+        generate: Any,
+        *,
+        own_doc_id: str,
+        chunk_id: str,
+        extracted_by: str,
     ) -> tuple[bool, int]:
         seen.append(chunk_id)
         return True, 0

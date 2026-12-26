@@ -12,7 +12,11 @@ from pydantic import ValidationError
 
 from kos_core.ontology import canonicalize, is_valid_relation_type
 from kos_core.schemas import ParsedDocument, RelationCandidate
-from kos_workers.pipeline._json_utils import strip_code_fence
+from kos_workers.pipeline._json_utils import (
+    CONFIDENCE_SCALE_HINT,
+    drop_placeholder_confidence,
+    strip_code_fence,
+)
 from kos_workers.pipeline.base import Stage
 
 DEFAULT_MAX_CHARS = 2000
@@ -42,9 +46,10 @@ def build_relations_prompt(
         f"Estas son las entidades ya detectadas en el documento: {names}.\n"
         f"Tipos de relación válidos: {_RELATION_TYPES_HINT}. "
         'Devuelve SOLO un JSON de la forma [{"source": "...", "relation": "...", '
-        '"target": "...", "confidence": 0.0-1.0}], usando ÚNICAMENTE nombres de la '
-        "lista de entidades como source/target. Si no hay ninguna relación clara entre "
-        "ellas, devuelve [].\n\n"
+        '"target": "...", "confidence": 0.8}], usando ÚNICAMENTE nombres de la '
+        "lista de entidades como source/target. "
+        f"{CONFIDENCE_SCALE_HINT} "
+        "Si no hay ninguna relación clara entre ellas, devuelve [].\n\n"
         f"---\n{context}\n---"
     )
 
@@ -71,7 +76,7 @@ def parse_relations_response(raw_json: str, entity_names: list[str]) -> list[Rel
         if canonicalize(str(item.get("target", ""))) not in known:
             continue
         try:
-            candidates.append(RelationCandidate.model_validate(item))
+            candidates.append(RelationCandidate.model_validate(drop_placeholder_confidence(item)))
         except ValidationError:
             continue
     return candidates

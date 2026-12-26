@@ -8,9 +8,8 @@ mismo espíritu que `scripts/run_eval.py` para búsqueda, pero sobre datos
 reales generados por el propio Recomendador en vez de un set de preguntas
 fijo.
 
-Criterio de "útil" (doc 11 §10): `accepted`, o `pending` sin `dismissed`
-dentro de los 7 días de creada. `dismissed` nunca cuenta como útil,
-sin importar cuánto tiempo pasó.
+Criterio de "útil" (doc 16 §3.5): solo `accepted`. Las descartadas dan la tasa
+de ruido; las `pending` se reportan aparte, como "sin revisar".
 
 Requisitos: `make up`, API corriendo (`make dev-api` o equivalente).
 
@@ -33,7 +32,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_PATH = REPO_ROOT / "docs" / "eval" / "recomendaciones.md"
 API_BASE_URL = os.environ.get("KOS_API_URL", "http://localhost:8000")
 API_URL = f"{API_BASE_URL}/v1/recommendations"
-USEFUL_WINDOW_DAYS = 7
 
 
 @dataclass
@@ -95,39 +93,39 @@ def _fetch_all() -> list[Recommendation]:
     return items
 
 
-def _is_useful(rec: Recommendation, *, now: datetime) -> bool | None:
-    """`True`/`False`/`None` (todavía sin resolver, dentro de la ventana de
-    7 días — no cuenta ni a favor ni en contra hasta que venza)."""
+def _is_useful(rec: Recommendation) -> bool | None:
+    """`True` si se aceptó, `False` si se descartó, `None` si no se decidió
+    (`pending`) o quedó fuera del criterio (`expired`/`superseded`)."""
     if rec.status == "accepted":
         return True
     if rec.status == "dismissed":
         return False
-    if rec.status == "pending":
-        age_days = (now - rec.created_at).total_seconds() / 86400.0
-        return True if age_days >= USEFUL_WINDOW_DAYS else None
-    return None  # expired/superseded: fuera del criterio, no cuenta
+    return None
 
 
 def _render(recs: list[Recommendation], *, now: datetime) -> str:
-    verdicts = [(rec, _is_useful(rec, now=now)) for rec in recs]
-    decided = [v for _, v in verdicts if v is not None]
-    useful_count = sum(1 for v in decided if v)
+    accepted = sum(1 for r in recs if r.status == "accepted")
+    dismissed = sum(1 for r in recs if r.status == "dismissed")
+    pending = sum(1 for r in recs if r.status == "pending")
+    decided = accepted + dismissed
+    noise = f"{dismissed / decided:.0%}" if decided else "—"
     lines = [
         "# Registro de recomendaciones reales — ventana de uso (v1.0)",
         "",
         f"**Generado por:** `scripts/recommendations_report.py` · **{now:%Y-%m-%d %H:%M} UTC**",
         "",
-        "Criterio de éxito de v1.0 (doc 07, doc 11 §10): ≥1 recomendación útil por semana durante "
-        "un mes de uso real. Útil = `accepted`, o `pending` sin `dismissed` dentro de los 7 días "
-        "de creada. Este archivo se regenera corriendo el script — no editar a mano.",
+        "Criterio de éxito de v1.0 (doc 07, doc 16 §3.5): ≥1 recomendación útil por semana "
+        "durante un mes de uso real. Útil = `accepted`, y nada más. Este archivo se regenera "
+        "corriendo el script — no editar a mano.",
         "",
-        f"**Total: {len(recs)} recomendaciones · {useful_count}/{len(decided)} decididas son "
-        "útiles** (el resto sigue `pending` dentro de la ventana de 7 días, sin veredicto todavía)",
+        f"**Total: {len(recs)} · útiles (aceptadas): {accepted} · tasa de ruido "
+        f"(descartadas/decididas): {noise} · sin revisar: {pending}**",
         "",
         "| Creada | Tipo | Título | Estado | Resuelta | Útil |",
         "|---|---|---|---|---|---|",
     ]
-    for rec, verdict in sorted(verdicts, key=lambda pair: pair[0].created_at, reverse=True):
+    for rec in sorted(recs, key=lambda r: r.created_at, reverse=True):
+        verdict = _is_useful(rec)
         useful_label = "✅" if verdict is True else "❌" if verdict is False else "⏳"
         resolved = f"{rec.resolved_at:%Y-%m-%d}" if rec.resolved_at else "—"
         lines.append(

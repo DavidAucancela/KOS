@@ -2,6 +2,7 @@ import uuid
 
 import pytest
 
+from kos_core.ontology import canonicalize
 from kos_core.schemas import EntityCandidate
 from kos_core.storage import neo4j as neo4j_module
 from kos_workers.celery_app import app
@@ -136,7 +137,7 @@ async def test_resolve_entity_similitud_alta_pide_veredicto_y_fusiona(
 
     async def fetch(driver: object, node_type: str, canonical_name: str) -> object:
         calls.append(canonical_name)
-        if canonical_name == "fastapi":  # paso 2: match exacto, no hay
+        if canonical_name != "fastapi-framework":  # paso 2 (exacto y plural): no hay
             return None
         return neo4j_module.NodeRecord(
             {
@@ -183,7 +184,7 @@ async def test_resolve_entity_veredicto_negativo_crea_nodo_nuevo(
     monkeypatch.setattr(graph_sync_module, "similar_nodes", similar)
 
     async def fetch(driver: object, node_type: str, canonical_name: str) -> object:
-        if canonical_name == "fastapi":
+        if canonical_name != "otraentidad":  # exacto y plural: no hay
             return None
         return neo4j_module.NodeRecord(
             {
@@ -413,6 +414,80 @@ async def test_extract_entities_and_relations_pide_relaciones_si_el_chunk_mencio
     assert relations[0].chunk_ids == [chunk_id]
 
 
+async def test_extract_entities_and_relations_descarta_nombres_excluidos() -> None:
+    """doc 16 §3.9: el nombre de un índice enlazado no entra como entidad, y sin
+    él tampoco se piden relaciones que lo usen."""
+    chunk_id = uuid.uuid4()
+    entities_json = (
+        '[{"name": "Universidad MOC", "type": "Concept", "confidence": 0.8}, '
+        '{"name": "FastAPI", "type": "Technology", "confidence": 0.8}]'
+    )
+
+    async def generate_entities(prompt: str) -> str:
+        return entities_json
+
+    async def generate_relations(prompt: str) -> str:
+        raise AssertionError("con una sola entidad mencionada no debe pedirse relación")
+
+    entities, relations = await graph_sync_module._extract_entities_and_relations(
+        [(chunk_id, "Ver [[Universidad MOC]]. FastAPI es un framework.")],
+        generate_entities=generate_entities,
+        generate_relations=generate_relations,
+        excluded_names=frozenset({canonicalize("Universidad MOC")}),
+    )
+
+    assert [entity.name for entity in entities] == ["FastAPI"]
+    assert relations == []
+
+
+async def test_linked_index_names_solo_incluye_destinos_indice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Un `[[Django]]` a una nota de concepto se conserva; solo el MOC se filtra."""
+    moc_id, concept_id = uuid.uuid4(), uuid.uuid4()
+    linked = {
+        "Carpeta/Universidad MOC": {"doc_id": moc_id, "title": "Universidad MOC"},
+        "Django": {"doc_id": concept_id, "title": "Django"},
+    }
+
+    async def fake_resolve(engine: object, *, connector: str, targets: list[str]) -> dict:
+        assert connector == "obsidian"
+        return {target: row for target, row in linked.items() if target in targets}
+
+    async def fake_load(engine: object, doc_id: uuid.UUID) -> tuple:
+        if doc_id == moc_id:
+            return "Universidad MOC", [(uuid.uuid4(), "- [[A]]\n- [[B]]")]
+        return "Django", [(uuid.uuid4(), "Django es un framework web de Python.")]
+
+    async def fake_get_document(engine: object, doc_id: uuid.UUID) -> dict:
+        source_id = "Carpeta/Universidad MOC.md" if doc_id == moc_id else "Django.md"
+        links = ["A", "B"] if doc_id == moc_id else []
+        return {"source_id": source_id, "links": links, "source_metadata": {}}
+
+    monkeypatch.setattr(graph_sync_module, "resolve_note_targets", fake_resolve)
+    monkeypatch.setattr(graph_sync_module, "_load_document_chunks", fake_load)
+    monkeypatch.setattr(graph_sync_module, "get_document", fake_get_document)
+
+    names = await graph_sync_module._linked_index_names(
+        object(), {"connector": "obsidian", "links": list(linked)}
+    )
+
+    assert names == frozenset({canonicalize("Universidad MOC")})
+
+
+async def test_linked_index_names_sin_links_no_consulta(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def unreachable(*args: object, **kwargs: object) -> dict:
+        raise AssertionError("sin wikilinks no hay nada que resolver")
+
+    monkeypatch.setattr(graph_sync_module, "resolve_note_targets", unreachable)
+
+    names = await graph_sync_module._linked_index_names(
+        object(), {"connector": "obsidian", "links": []}
+    )
+
+    assert names == frozenset()
+
+
 @pytest.fixture(autouse=True)
 def _sin_broker_para_cooccurrence(monkeypatch: pytest.MonkeyPatch) -> None:
     """`kos.graph_sync` encadena `discover_cooccurrence_relations.delay` cuando hay
@@ -590,6 +665,12 @@ async def test_sync_structural_edges_conecta_nota_wikilinks_y_frontmatter(
     monkeypatch.setattr(neo4j_module, "merge_relation", fake_merge_relation)
     monkeypatch.setattr(graph_sync_module, "resolve_note_targets", fake_resolve)
     monkeypatch.setattr(graph_sync_module, "docs_sharing_keywords", fake_siblings)
+    note_kinds: list[dict[str, object]] = []
+
+    async def fake_set_note_kind(driver: object, **kwargs: object) -> None:
+        note_kinds.append(kwargs)
+
+    monkeypatch.setattr(neo4j_module, "set_note_kind", fake_set_note_kind)
 
     document = {
         "connector": "obsidian",
@@ -607,9 +688,12 @@ async def test_sync_structural_edges_conecta_nota_wikilinks_y_frontmatter(
         doc_id=str(doc_id),
         document=document,
         entity_node_ids=["ent-1", "ent-1", "ent-2"],
+        note_kind="comandos",
     )
 
     assert counts == {"wikilink": 1, "note_entity": 2, "shared_tag": 1, "frontmatter": 2}
+    # doc 16 §3.2a: el tipo de nota queda en el nodo `Document`.
+    assert [call["note_kind"] for call in note_kinds] == ["comandos"]
     rel_types = sorted(str(c["relation_type"]) for c in rel_calls)
     assert rel_types == ["AUTHORED_BY", "MENTIONS", "MENTIONS", "MENTIONS", "PART_OF", "RELATED_TO"]
     provenances = {c["extracted_by"] for c in rel_calls}
@@ -648,3 +732,242 @@ async def test_sync_cooccurrence_relations_escribe_related_to_con_confianza_por_
     assert rel_calls[0]["confidence"] == 0.4  # 3 chunks → piso
     assert rel_calls[1]["confidence"] == 0.7  # 9 chunks → 0.4 + 0.05*6
     assert all(c["extracted_by"] == "cooccurrence" for c in rel_calls)
+
+
+class _RecordingRelationStore:
+    """Fakes de `relation_exists`/`demote_relation`/`merge_relation` (doc 16 §3.1)."""
+
+    def __init__(self, existing: set[tuple[str, str, str]]) -> None:
+        self.existing = existing
+        self.demoted: list[dict[str, object]] = []
+        self.merged: list[dict[str, object]] = []
+
+    async def relation_exists(self, driver: object, **kwargs: str) -> bool:
+        return (kwargs["source_id"], kwargs["relation_type"], kwargs["target_id"]) in self.existing
+
+    async def demote_relation(self, driver: object, **kwargs: object) -> bool:
+        self.demoted.append(kwargs)
+        return True
+
+    async def merge_relation(self, driver: object, **kwargs: object) -> None:
+        self.merged.append(kwargs)
+
+
+def _patch_relation_store(monkeypatch: pytest.MonkeyPatch, store: _RecordingRelationStore) -> None:
+    monkeypatch.setattr(neo4j_module, "relation_exists", store.relation_exists)
+    monkeypatch.setattr(neo4j_module, "demote_relation", store.demote_relation)
+    monkeypatch.setattr(neo4j_module, "merge_relation", store.merge_relation)
+
+
+async def test_prerequisito_con_inversa_existente_se_degrada(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _RecordingRelationStore({("b", "PREREQUISITE_OF", "a")})
+    _patch_relation_store(monkeypatch, store)
+
+    written = await graph_sync_module.merge_llm_relation(
+        None,
+        source_id="a",
+        relation_type="PREREQUISITE_OF",
+        target_id="b",
+        confidence=0.7,
+        sources=["doc-1"],
+        source_confidences=[0.7],
+        extracted_by="llm@test",
+    )
+
+    assert written == "RELATED_TO"
+    assert store.demoted == [
+        {
+            "source_id": "b",
+            "relation_type": "PREREQUISITE_OF",
+            "target_id": "a",
+            "new_type": "RELATED_TO",
+        }
+    ]
+    assert store.merged[0]["relation_type"] == "RELATED_TO"
+    assert store.merged[0]["extracted_by"] == "llm@test"
+
+
+async def test_prerequisito_sin_inversa_se_escribe_tal_cual(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _RecordingRelationStore(set())
+    _patch_relation_store(monkeypatch, store)
+
+    written = await graph_sync_module.merge_llm_relation(
+        None,
+        source_id="a",
+        relation_type="PREREQUISITE_OF",
+        target_id="b",
+        confidence=0.7,
+        sources=["doc-1"],
+        source_confidences=[0.7],
+        extracted_by="llm@test",
+    )
+
+    assert written == "PREREQUISITE_OF"
+    assert store.demoted == []
+
+
+async def test_relacion_no_direccional_no_consulta_la_inversa(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _RecordingRelationStore(set())
+
+    async def unreachable(driver: object, **kwargs: str) -> bool:
+        raise AssertionError("USES no tiene regla de ciclos")
+
+    _patch_relation_store(monkeypatch, store)
+    monkeypatch.setattr(neo4j_module, "relation_exists", unreachable)
+
+    written = await graph_sync_module.merge_llm_relation(
+        None,
+        source_id="a",
+        relation_type="USES",
+        target_id="b",
+        confidence=0.7,
+        sources=["doc-1"],
+        source_confidences=None,
+        extracted_by="llm@test",
+    )
+
+    assert written == "USES"
+
+
+async def test_nodo_nuevo_lleva_la_procedencia_del_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+    # doc 16 §3.1: antes quedaba el default `parser@v1` de merge_node.
+    monkeypatch.setattr(neo4j_module, "fetch_node_by_canonical_name", _no_exact_match)
+    monkeypatch.setattr(graph_sync_module, "similar_nodes", _no_similar)
+    recording = _RecordingMerge()
+    monkeypatch.setattr(neo4j_module, "merge_node", recording)
+    monkeypatch.setattr(graph_sync_module, "upsert_node_embedding", _RecordingUpsertEmbedding())
+
+    await graph_sync_module._resolve_entity(
+        None,
+        _entity("FastAPI"),
+        doc_id="doc-1",
+        engine=None,
+        embed=_fake_embed,
+        merge_verdict=_no_merge_verdict,
+        extracted_by="llm@llama3.2:latest",
+    )
+
+    assert recording.calls[0]["extracted_by"] == "llm@llama3.2:latest"
+
+
+def test_etiqueta_de_procedencia_incluye_el_modelo() -> None:
+    assert graph_sync_module.llm_extracted_by("qwen3:14b") == "llm@qwen3:14b"
+
+
+async def test_extraccion_respeta_la_politica_del_tipo_de_nota() -> None:
+    # doc 16 §3.2a: en una nota de comandos no hay Task ni PREREQUISITE_OF.
+    chunk_id = uuid.uuid4()
+    prompts: list[str] = []
+
+    async def generate_entities(prompt: str) -> str:
+        prompts.append(prompt)
+        return (
+            '[{"name": "npm", "type": "Technology", "confidence": 0.9}, '
+            '{"name": "Node.js", "type": "Technology", "confidence": 0.9}, '
+            '{"name": "init-db", "type": "Task", "confidence": 0.9}]'
+        )
+
+    async def generate_relations(prompt: str) -> str:
+        return (
+            '[{"source": "Node.js", "relation": "PREREQUISITE_OF", "target": "npm"}, '
+            '{"source": "npm", "relation": "DEPENDS_ON", "target": "Node.js"}]'
+        )
+
+    entities, relations = await graph_sync_module._extract_entities_and_relations(
+        [(chunk_id, "Con   Node.js PRIMERO instalado:\nnpm install\nnpm run init-db")],
+        generate_entities=generate_entities,
+        generate_relations=generate_relations,
+        note_kind="comandos",
+    )
+
+    assert {entity.name for entity in entities} == {"npm", "Node.js"}
+    assert [relation.relation for relation in relations] == ["DEPENDS_ON"]
+    # doc 16 §3.2c: el prompt ve el texto normalizado.
+    assert "Con Node.js primero instalado" in prompts[0]
+
+
+async def test_indice_no_llama_al_llm() -> None:
+    async def unreachable(prompt: str) -> str:
+        raise AssertionError("un índice (MOC) no pasa por el extractor")
+
+    entities, relations = await graph_sync_module._extract_entities_and_relations(
+        [(uuid.uuid4(), "- [[Docker]]\n- [[Django]]")],
+        generate_entities=unreachable,
+        generate_relations=unreachable,
+        note_kind="indice",
+    )
+
+    assert (entities, relations) == ([], [])
+
+
+async def test_resolve_entity_fusiona_plural_sin_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+    # doc 16 §3.2b: "Riesgos" encuentra el nodo existente "riesgo" del mismo tipo.
+    async def by_canonical(
+        driver: object, node_type: str, canonical_name: str
+    ) -> neo4j_module.NodeRecord | None:
+        if canonical_name != "riesgo":
+            return None
+        return neo4j_module.NodeRecord(
+            {
+                "id": "node-riesgo",
+                "canonical_name": "riesgo",
+                "name": "riesgo",
+                "aliases": [],
+                "confidence": 0.7,
+                "sources": ["doc-viejo"],
+            }
+        )
+
+    async def no_similar_search(
+        engine: object, vector: list[float], **kwargs: object
+    ) -> list[dict]:
+        raise AssertionError("el plural ya resolvió: no hace falta buscar por similitud")
+
+    monkeypatch.setattr(neo4j_module, "fetch_node_by_canonical_name", by_canonical)
+    monkeypatch.setattr(graph_sync_module, "similar_nodes", no_similar_search)
+    recording = _RecordingMerge()
+    monkeypatch.setattr(neo4j_module, "merge_node", recording)
+    monkeypatch.setattr(graph_sync_module, "upsert_node_embedding", _RecordingUpsertEmbedding())
+
+    await graph_sync_module._resolve_entity(
+        None,
+        _entity("Riesgos", type_="Concept"),
+        doc_id="doc-nuevo",
+        engine=None,
+        embed=_fake_embed,
+        merge_verdict=_no_merge_verdict,
+    )
+
+    assert recording.calls[0]["canonical_name"] == "riesgo"
+    assert "Riesgos" in recording.calls[0]["aliases"]  # type: ignore[operator]
+
+
+async def test_resolve_entity_no_pide_veredicto_entre_versiones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # doc 16 §3.2b: angular6 no se compara con angular5 aunque el ANN los acerque.
+    async def similar(engine: object, vector: list[float], **kwargs: object) -> list[dict]:
+        return [{"canonical_name": "angular5", "score": 0.95}]
+
+    monkeypatch.setattr(neo4j_module, "fetch_node_by_canonical_name", _no_exact_match)
+    monkeypatch.setattr(graph_sync_module, "similar_nodes", similar)
+    recording = _RecordingMerge()
+    monkeypatch.setattr(neo4j_module, "merge_node", recording)
+    monkeypatch.setattr(graph_sync_module, "upsert_node_embedding", _RecordingUpsertEmbedding())
+
+    await graph_sync_module._resolve_entity(
+        None,
+        _entity("Angular6"),
+        doc_id="doc-1",
+        engine=None,
+        embed=_fake_embed,
+        merge_verdict=_no_merge_verdict,
+    )
+
+    assert recording.calls[0]["canonical_name"] == "angular6"  # nodo nuevo, sin fusionar

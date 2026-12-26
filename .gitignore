@@ -41,3 +41,6 @@ celerybeat-schedule*
 # --- Logs ---
 *.log
 logs/
+
+# Respaldos locales de scripts de reparación
+backups/

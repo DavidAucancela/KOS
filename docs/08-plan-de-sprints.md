@@ -656,6 +656,13 @@ aunque el código esté terminado antes.
 > porque el tipo generado viejo no tenía el campo) — ver `docs/deuda-tecnica.md`. Retro completa
 > con lecciones para v1.1 en `docs/sprints/sprint-26.md`.
 
+### Sprint 27 — "Recomendaciones que sirvan"
+
+Diseño en [doc 16](16-calidad-del-recomendador.md). Hecho: extracción sana, tolerancia a notas
+desordenadas y re-escaneo del vault (octubre); señal de lagunas por menciones sin nota propia,
+evidencia obligatoria, "útil = aceptada" y registro de fallos de extracción (diciembre).
+Aplazado: contradicciones con `qwen3:14b`. Pendiente: segunda ventana de 4 semanas.
+
 ## Gestión
 
 - Issues en GitHub con etiquetas por dominio (`ingesta`, `parser`, `grafo`, `memoria`, `agentes`, `ui`, `infra`).

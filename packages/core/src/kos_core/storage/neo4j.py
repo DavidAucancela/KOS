@@ -241,6 +241,74 @@ async def merge_relation(
         await session.run(query, params)
 
 
+async def relation_exists(
+    driver: AsyncDriver, *, source_id: str, relation_type: str, target_id: str
+) -> bool:
+    """¿Existe `(source)-[relation_type]->(target)` sin rechazar? Lo usa la regla de
+    ciclos de doc 16 §3.1 para detectar la arista inversa antes de escribir."""
+    if not is_valid_relation_type(relation_type):
+        raise ValueError(f"Tipo de relación desconocido: {relation_type!r}")
+    query = (
+        f"MATCH (a {{id: $source_id}})-[r:{relation_type}]->(b {{id: $target_id}}) "
+        "WHERE NOT coalesce(r.rejected, false) RETURN count(r) > 0 AS exists"
+    )
+    async with driver.session() as session:
+        result = await session.run(query, {"source_id": source_id, "target_id": target_id})
+        record = await result.single()
+    return bool(record and record["exists"])
+
+
+async def demote_relation(
+    driver: AsyncDriver,
+    *,
+    source_id: str,
+    relation_type: str,
+    target_id: str,
+    new_type: str,
+) -> bool:
+    """Reemplaza `(source)-[relation_type]->(target)` por `new_type` en la misma
+    dirección, conservando fuentes, procedencia y la mayor confianza (doc 16 §3.1:
+    un `PREREQUISITE_OF` en ambos sentidos no se sostiene como prerrequisito).
+
+    No toca aristas `locked` (corrección manual) ni `rejected`. Si ya existía una
+    arista `new_type` entre los mismos nodos, se le suman las fuentes; su
+    `source_confidences` se descarta porque deja de estar alineado con `sources`
+    (la retirada de fuentes cae entonces a `r.confidence`, doc 04 §5).
+    Devuelve si degradó algo."""
+    for kind in (relation_type, new_type):
+        if not is_valid_relation_type(kind):
+            raise ValueError(f"Tipo de relación desconocido: {kind!r}")
+    query = (
+        f"MATCH (a {{id: $source_id}})-[r:{relation_type}]->(b {{id: $target_id}}) "
+        "WHERE NOT coalesce(r.rejected, false) AND NOT coalesce(r.locked, false) "
+        f"MERGE (a)-[n:{new_type}]->(b) "
+        "ON CREATE SET n.id = randomUUID(), n.extracted_by = r.extracted_by, "
+        "n.extracted_at = r.extracted_at, n.rejected = false, n.locked = false, "
+        "n.confidence = r.confidence, n.sources = r.sources, "
+        "n.source_confidences = r.source_confidences "
+        "ON MATCH SET n.sources = apoc.coll.toSet(coalesce(n.sources, []) + "
+        "coalesce(r.sources, [])), n.source_confidences = null, "
+        "n.confidence = CASE WHEN coalesce(n.locked, false) "
+        "OR coalesce(n.confidence, 0.0) >= r.confidence THEN n.confidence "
+        "ELSE r.confidence END "
+        "DELETE r RETURN count(*) AS demoted"
+    )
+    async with driver.session() as session:
+        result = await session.run(query, {"source_id": source_id, "target_id": target_id})
+        record = await result.single()
+    return bool(record and record["demoted"])
+
+
+async def set_note_kind(driver: AsyncDriver, *, node_id: str, note_kind: str) -> None:
+    """Guarda el tipo de nota (doc 16 §3.2a) en su nodo `Document`, para auditarlo y
+    para que la señal de lagunas pueda excluir índices."""
+    async with driver.session() as session:
+        await session.run(
+            "MATCH (d:Document {id: $node_id}) SET d.note_kind = $note_kind",
+            {"node_id": node_id, "note_kind": note_kind},
+        )
+
+
 _NODE_FIELDS = (
     "n.id AS id, labels(n)[0] AS node_type, n.canonical_name AS canonical_name, "
     "n.name AS name, n.aliases AS aliases, n.confidence AS confidence, "
@@ -451,6 +519,39 @@ async def gaps_by_prerequisite(
     async with driver.session() as session:
         result = await session.run(query, {"threshold": confidence_threshold, "limit": limit})
         return [dict(record) async for record in result]
+
+
+async def mention_entities(driver: AsyncDriver) -> list[dict[str, Any]]:
+    """Entidades candidatas a laguna (doc 16 §3.3): todo nodo que no sea `Document`."""
+    query = (
+        "MATCH (n) WHERE NOT n:Document AND size(coalesce(n.sources, [])) > 0 "
+        "RETURN n.id AS node_id, n.canonical_name AS canonical_name, n.name AS name, "
+        "n.aliases AS aliases, n.sources AS sources"
+    )
+    async with driver.session() as session:
+        result = await session.run(query)
+        return [dict(record) async for record in result]
+
+
+async def note_kinds(driver: AsyncDriver) -> dict[str, str]:
+    """`doc_id` → tipo de nota (doc 16 §3.2a), desde los nodos de nota."""
+    query = (
+        "MATCH (d:Document) WHERE d.note_kind IS NOT NULL "
+        "UNWIND d.sources AS doc_id RETURN doc_id, d.note_kind AS note_kind"
+    )
+    async with driver.session() as session:
+        result = await session.run(query)
+        return {record["doc_id"]: record["note_kind"] async for record in result}
+
+
+async def set_extraction_issues(driver: AsyncDriver, *, doc_id: str, issues: list[str]) -> None:
+    """Qué falló al extraer esta nota; una lista vacía borra lo anterior."""
+    async with driver.session() as session:
+        await session.run(
+            "MATCH (d:Document) WHERE d.extracted_by = 'obsidian.note' AND $doc_id IN d.sources "
+            "SET d.extraction_issues = $issues",
+            {"doc_id": doc_id, "issues": issues or None},
+        )
 
 
 async def _retire_document_relations(driver: AsyncDriver, doc_id: str) -> int:

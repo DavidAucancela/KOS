@@ -949,6 +949,56 @@ async def has_active_recommendation(
         return (await conn.execute(query)).first() is not None
 
 
+async def has_active_gap(engine: AsyncEngine, *, node_ids: list[str]) -> bool:
+    """Como `has_active_recommendation`, pero por solapamiento: una laguna agrupa
+    varios nodos del mismo nombre y ese conjunto puede crecer entre pasadas, sin que
+    por eso una laguna descartada deba volver."""
+    query = select(recommendations_table.c.target_entities).where(
+        recommendations_table.c.status.in_(["pending", "accepted", "dismissed"]),
+        recommendations_table.c.type == "gap",
+    )
+    async with engine.connect() as conn:
+        rows = (await conn.execute(query)).scalars().all()
+    wanted = set(node_ids)
+    return any(wanted & set(targets or []) for targets in rows)
+
+
+async def count_recommendations_since(engine: AsyncEngine, *, type: str, since: datetime) -> int:
+    query = (
+        select(func.count())
+        .select_from(recommendations_table)
+        .where(recommendations_table.c.type == type, recommendations_table.c.created_at >= since)
+    )
+    async with engine.connect() as conn:
+        return int((await conn.execute(query)).scalar_one())
+
+
+async def gap_note_rows(engine: AsyncEngine) -> list[dict[str, Any]]:
+    """Notas vivas con lo que necesita la señal de lagunas (doc 16 §3.3)."""
+    query = select(
+        documents_table.c.doc_id,
+        documents_table.c.title,
+        documents_table.c.source_id,
+        documents_table.c.doc_type,
+        documents_table.c.modified_at,
+    ).where(documents_table.c.deleted_at.is_(None))
+    async with engine.connect() as conn:
+        return [dict(row) for row in (await conn.execute(query)).mappings().all()]
+
+
+async def chunk_texts_for_docs(
+    engine: AsyncEngine, doc_ids: list[uuid_lib.UUID]
+) -> list[dict[str, Any]]:
+    """Chunks (con su texto) de esos documentos, para citar evidencia."""
+    query = (
+        select(chunks_table.c.doc_id, chunks_table.c.chunk_id, chunks_table.c.text)
+        .where(chunks_table.c.doc_id.in_(doc_ids))
+        .order_by(chunks_table.c.doc_id, chunks_table.c.position)
+    )
+    async with engine.connect() as conn:
+        return [dict(row) for row in (await conn.execute(query)).mappings().all()]
+
+
 async def update_recommendation_status(
     engine: AsyncEngine,
     recommendation_id: uuid_lib.UUID,
@@ -1641,11 +1691,17 @@ async def resolve_note_targets(
     archivo) es "Docker"; un `[[Carpeta/Nota]]` a la del `source_id`
     "Carpeta/Nota.md". Devuelve solo los destinos que resolvieron a UN documento
     — un título ambiguo (varias notas con el mismo nombre) se trata como link
-    colgante (métrica doc 12 §10.7), no se adivina."""
+    colgante (métrica doc 12 §10.7), no se adivina.
+
+    El `title` no siempre es el stem: una nota con H1 o frontmatter propio
+    (`_MOCs/Universidad MOC.md` → "🎓 Universidad — MOC") solo se encuentra por
+    el último segmento del `source_id`, que es como la enlaza `[[Universidad MOC]]`
+    (254 enlaces colgantes en el vault real hasta el 2026-10-07)."""
     if not targets:
         return {}
     uniq = list(dict.fromkeys(t.strip() for t in targets if t and t.strip()))
     source_id_guesses = [*uniq, *(f"{t}.md" for t in uniq)]
+    _source_id_basename = func.regexp_replace(documents_table.c.source_id, "^.*/", "")
     query = select(
         documents_table.c.doc_id,
         documents_table.c.title,
@@ -1653,7 +1709,9 @@ async def resolve_note_targets(
     ).where(
         documents_table.c.connector == connector,
         documents_table.c.deleted_at.is_(None),
-        (documents_table.c.title.in_(uniq)) | (documents_table.c.source_id.in_(source_id_guesses)),
+        (documents_table.c.title.in_(uniq))
+        | (documents_table.c.source_id.in_(source_id_guesses))
+        | (_source_id_basename.in_(source_id_guesses)),
     )
     async with engine.connect() as conn:
         rows = [dict(r) for r in (await conn.execute(query)).mappings().all()]
@@ -1661,8 +1719,11 @@ async def resolve_note_targets(
     by_target: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         keys = {row["title"], row["source_id"]}
-        if row["source_id"].endswith(".md"):
-            keys.add(row["source_id"][:-3])
+        basename = row["source_id"].rsplit("/", 1)[-1]
+        keys.add(basename)
+        for key in (row["source_id"], basename):
+            if key.endswith(".md"):
+                keys.add(key[:-3])
         for target in uniq:
             if target in keys:
                 by_target.setdefault(target, []).append(row)

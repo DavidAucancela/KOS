@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -46,6 +48,17 @@ from kos_core.storage.postgres import (
     upsert_node_embedding,
 )
 from kos_workers.celery_app import app
+from kos_workers.pipeline._json_utils import EXTRACTION_MAX_TOKENS, extraction_problem
+from kos_workers.pipeline.entity_variants import differs_only_in_digits, plural_variants
+from kos_workers.pipeline.extraction_text import normalize_for_extraction
+from kos_workers.pipeline.note_kind import (
+    APUNTE,
+    INDICE,
+    allows_entity,
+    allows_relation,
+    classify_note,
+    extraction_policy,
+)
 from kos_workers.pipeline.s7_entities import ENTITIES_SYSTEM, build_entities_prompt
 from kos_workers.pipeline.s7_entities import parse_entities_response as parse_entities
 from kos_workers.pipeline.s8_relations import RELATIONS_SYSTEM, build_relations_prompt
@@ -77,6 +90,20 @@ COOCCURRENCE_MAX_PAIRS = 200
 # `SIMILARITY_THRESHOLD = 0.9` que antes filtraba paráfrasis razonables antes
 # de siquiera llegar al veredicto.
 SIMILARITY_CANDIDATE_FLOOR = 0.75
+
+# doc 16 §3.1: procedencia de lo que extrae el LLM. `_async_graph_sync` la
+# completa con el modelo real (`llm@llama3.2:latest`); este es el valor de las
+# llamadas que no lo informan (tests, scripts).
+LLM_EXTRACTED_BY = "llm"
+
+# doc 16 §3.1: relaciones con dirección significativa. Si la inversa ya existe,
+# ninguna de las dos se sostiene y ambas pasan a `RELATED_TO`.
+DIRECTIONAL_RELATIONS = frozenset({"PREREQUISITE_OF"})
+CYCLE_FALLBACK_RELATION = "RELATED_TO"
+logger = logging.getLogger(__name__)
+
+# Desde este largo, una nota sin ninguna entidad se anota como problema de extracción.
+LONG_NOTE_CHARS = 1000
 
 AsyncGenerate = Callable[[str], Awaitable[str]]
 AsyncEmbed = Callable[[list[str]], Awaitable[list[list[float]]]]
@@ -124,6 +151,48 @@ async def _default_merge_verdict(generate: AsyncGenerate, name_a: str, name_b: s
         return False  # ambiguo → no fusionar (más seguro que un merge incorrecto)
 
 
+def llm_extracted_by(model: str) -> str:
+    """Etiqueta `extracted_by` de lo que extrae el LLM (doc 16 §3.1)."""
+    return f"{LLM_EXTRACTED_BY}@{model}"
+
+
+async def merge_llm_relation(
+    driver: Any,
+    *,
+    source_id: str,
+    relation_type: str,
+    target_id: str,
+    confidence: float,
+    sources: list[str],
+    source_confidences: list[float] | None,
+    extracted_by: str,
+) -> str:
+    """Escribe una relación propuesta por el LLM aplicando la regla de ciclos de
+    doc 16 §3.1. Devuelve el tipo con el que quedó escrita."""
+    if relation_type in DIRECTIONAL_RELATIONS and await neo4j_storage.relation_exists(
+        driver, source_id=target_id, relation_type=relation_type, target_id=source_id
+    ):
+        await neo4j_storage.demote_relation(
+            driver,
+            source_id=target_id,
+            relation_type=relation_type,
+            target_id=source_id,
+            new_type=CYCLE_FALLBACK_RELATION,
+        )
+        relation_type = CYCLE_FALLBACK_RELATION
+    await neo4j_storage.merge_relation(
+        driver,
+        source_id=source_id,
+        relation_type=relation_type,
+        target_id=target_id,
+        confidence=confidence,
+        sources=sources,
+        source_confidences=source_confidences,
+        extracted_by=extracted_by,
+    )
+    return relation_type
+
+
 def _merge_sources(existing: list[str] | None, doc_id: str) -> list[str]:
     return sorted({*(existing or []), doc_id})
 
@@ -162,7 +231,12 @@ def _boosted_confidence(existing: float | None, entity: EntityCandidate) -> floa
 
 
 async def _merge_with_candidate(
-    driver: Any, candidate: dict[str, Any], entity: EntityCandidate, *, doc_id: str
+    driver: Any,
+    candidate: dict[str, Any],
+    entity: EntityCandidate,
+    *,
+    doc_id: str,
+    extracted_by: str = LLM_EXTRACTED_BY,
 ) -> str:
     return await neo4j_storage.merge_node(
         driver,
@@ -179,6 +253,7 @@ async def _merge_with_candidate(
             doc_id,
             entity.confidence,
         ),
+        extracted_by=extracted_by,
     )
 
 
@@ -190,6 +265,7 @@ async def _resolve_entity(
     engine: AsyncEngine,
     embed: AsyncEmbed,
     merge_verdict: MergeVerdict,
+    extracted_by: str = LLM_EXTRACTED_BY,
 ) -> str:
     """Entity resolution (doc 05 §4, doc 12 §3). Paso 2 (match exacto) sigue
     igual; paso 3 (similitud) ahora es una búsqueda ANN indexada contra
@@ -200,9 +276,16 @@ async def _resolve_entity(
     [vector] = await embed([entity.name])
 
     # Paso 2: match exacto por canonical_name + tipo (barato, un solo nodo).
+    # doc 16 §3.2b: singular/plural del mismo tipo cuenta como match exacto.
     exact = await neo4j_storage.fetch_node_by_canonical_name(driver, entity.type, canonical)
+    for variant in [] if exact is not None else plural_variants(canonical):
+        exact = await neo4j_storage.fetch_node_by_canonical_name(driver, entity.type, variant)
+        if exact is not None:
+            break
     if exact is not None:
-        node_id = await _merge_with_candidate(driver, exact, entity, doc_id=doc_id)
+        node_id = await _merge_with_candidate(
+            driver, exact, entity, doc_id=doc_id, extracted_by=extracted_by
+        )
     else:
         # Paso 3: candidatos por ANN (banda amplia) → veredicto del LLM decide.
         # `node_embeddings` solo indexa canonical_name/embedding — el nodo
@@ -213,6 +296,8 @@ async def _resolve_entity(
         )
         matched = None
         for candidate in candidates:
+            if differs_only_in_digits(canonical, candidate["canonical_name"]):
+                continue  # doc 16 §3.2b: versiones distintas, no se fusionan
             full = await neo4j_storage.fetch_node_by_canonical_name(
                 driver, entity.type, candidate["canonical_name"]
             )
@@ -224,7 +309,9 @@ async def _resolve_entity(
                 break
 
         if matched is not None:
-            node_id = await _merge_with_candidate(driver, matched, entity, doc_id=doc_id)
+            node_id = await _merge_with_candidate(
+                driver, matched, entity, doc_id=doc_id, extracted_by=extracted_by
+            )
         else:
             # Paso 4: sin match — nodo nuevo con la evidencia de este documento.
             node_id = await neo4j_storage.merge_node(
@@ -236,6 +323,7 @@ async def _resolve_entity(
                 confidence=entity.confidence,
                 sources=[doc_id],
                 source_confidences=[entity.confidence],
+                extracted_by=extracted_by,
             )
 
     await upsert_node_embedding(
@@ -249,7 +337,12 @@ async def _resolve_entity(
 
 
 async def _sync_relations(
-    driver: Any, relations: list[RelationCandidate], node_ids: dict[str, str], doc_id: str
+    driver: Any,
+    relations: list[RelationCandidate],
+    node_ids: dict[str, str],
+    doc_id: str,
+    *,
+    extracted_by: str = LLM_EXTRACTED_BY,
 ) -> int:
     written = 0
     for relation in relations:
@@ -257,7 +350,7 @@ async def _sync_relations(
         target_id = node_ids.get(canonicalize(relation.target))
         if source_id is None or target_id is None:
             continue  # defensivo: s8 ya restringe a entidades conocidas
-        await neo4j_storage.merge_relation(
+        await merge_llm_relation(
             driver,
             source_id=source_id,
             relation_type=relation.relation,
@@ -265,6 +358,7 @@ async def _sync_relations(
             confidence=relation.confidence,
             sources=[doc_id],
             source_confidences=[relation.confidence],
+            extracted_by=extracted_by,
         )
         written += 1
     return written
@@ -300,6 +394,7 @@ async def _sync_structural_edges(
     doc_id: str,
     document: dict[str, Any],
     entity_node_ids: list[str],
+    note_kind: str = APUNTE,
 ) -> dict[str, int]:
     """Aristas determinísticas desde la estructura del vault (doc 12 §10.4):
     nodo `Document` por nota + wikilinks + nota↔entidad + tags compartidos +
@@ -314,6 +409,7 @@ async def _sync_structural_edges(
     doc_node_id = await _merge_document_node(
         driver, source_id=source_id, title=title, doc_id=doc_id
     )
+    await neo4j_storage.set_note_kind(driver, node_id=doc_node_id, note_kind=note_kind)
     counts = {"wikilink": 0, "note_entity": 0, "shared_tag": 0, "frontmatter": 0}
 
     # §10.4.3: cada entidad resuelta queda colgada de su nota — lo que saca de
@@ -495,16 +591,42 @@ async def _extract_entities_and_relations(
     *,
     generate_entities: AsyncGenerate,
     generate_relations: AsyncGenerate,
+    note_kind: str = APUNTE,
+    excluded_names: frozenset[str] = frozenset(),
+    issues: list[str] | None = None,
 ) -> tuple[list[EntityCandidate], list[RelationCandidate]]:
     """s7 → s8 por chunk (doc 12 §5), llamando al LLM directamente (mismo
     estilo que `tasks/enrich.py`) — reemplaza la versión anterior que corría
-    una sola vez sobre el documento completo truncado a 8000 caracteres."""
+    una sola vez sobre el documento completo truncado a 8000 caracteres.
+
+    doc 16 §3.2: el tipo de nota decide qué se extrae (`extraction_policy`) y los
+    prompts reciben el texto normalizado (`normalize_for_extraction`); la
+    evidencia sigue apuntando a los chunks originales.
+
+    `excluded_names` (canonicalizados, ver `_linked_index_names`) descarta las
+    entidades que solo son el nombre de un índice enlazado desde la nota."""
+    policy = extraction_policy(note_kind)
+    if not policy.run_llm:
+        return [], []
+    chunks = [
+        (chunk_id, normalize_for_extraction(chunk_text, kind=note_kind))
+        for chunk_id, chunk_text in chunks
+    ]
     all_entities: list[EntityCandidate] = []
     for chunk_id, chunk_text in chunks:
         entities_prompt = build_entities_prompt(chunk_text)
         if entities_prompt is None:
             continue
-        for entity in parse_entities(await generate_entities(entities_prompt)):
+        raw = await generate_entities(entities_prompt)
+        parsed = parse_entities(raw)
+        problem = extraction_problem(raw, valid_items=len(parsed))
+        if problem and issues is not None:
+            issues.append(f"entidades:{problem}")
+        for entity in parsed:
+            if not allows_entity(policy, entity.type):
+                continue
+            if canonicalize(entity.name) in excluded_names:
+                continue
             all_entities.append(entity.model_copy(update={"chunk_ids": [chunk_id]}))
     entities = _merge_entities_by_canonical_name(all_entities)
 
@@ -516,11 +638,64 @@ async def _extract_entities_and_relations(
         relations_prompt = build_relations_prompt(chunk_text, entity_names)
         if relations_prompt is None:
             continue
-        for relation in parse_relations(await generate_relations(relations_prompt), entity_names):
+        raw = await generate_relations(relations_prompt)
+        parsed_relations = parse_relations(raw, entity_names)
+        problem = extraction_problem(raw, valid_items=len(parsed_relations))
+        if problem and issues is not None:
+            issues.append(f"relaciones:{problem}")
+        for relation in parsed_relations:
+            if not allows_relation(policy, relation.relation):
+                continue
             all_relations.append(relation.model_copy(update={"chunk_ids": [chunk_id]}))
     relations = _merge_relations_by_triple(all_relations)
 
     return entities, relations
+
+
+def _classify_document(
+    document: dict[str, Any] | None, title: str, chunks: list[tuple[uuid.UUID, str]]
+) -> str:
+    """Tipo de nota (doc 16 §3.2a) a partir de lo que ya está en Postgres."""
+    if document is None:
+        return APUNTE
+    metadata = document.get("source_metadata") or {}
+    declared = metadata.get("declared_kind")
+    return classify_note(
+        title=title,
+        source_id=str(document.get("source_id") or ""),
+        text="\n".join(chunk_text for _, chunk_text in chunks),
+        link_count=len(document.get("links") or []),
+        declared_kind=str(declared) if declared else None,
+    )
+
+
+async def _linked_index_names(engine: AsyncEngine, document: dict[str, Any]) -> frozenset[str]:
+    """Nombres canonicalizados de las notas índice (MOC) que esta nota enlaza.
+
+    doc 16 §3.9: el LLM extrae `Universidad MOC` como entidad en las notas que lo
+    enlazan, y esa conexión ya la da la arista estructural del wikilink. Solo se
+    filtran los destinos de tipo `indice`: en el vault real, 465 de las 706
+    entidades que coinciden con un wikilink de su nota son conceptos con nota
+    propia (`django`, `docker`) y esas se conservan. El tipo del destino sale del
+    mismo clasificador determinista, sin LLM."""
+    links = [str(x) for x in (document.get("links") or [])]
+    if not links:
+        return frozenset()
+    resolved = await resolve_note_targets(engine, connector=document["connector"], targets=links)
+    names: set[str] = set()
+    for target, row in resolved.items():
+        target_doc_id = uuid.UUID(str(row["doc_id"]))
+        loaded = await _load_document_chunks(engine, target_doc_id)
+        if loaded is None:
+            continue
+        title, chunks = loaded
+        target_document = await get_document(engine, target_doc_id)
+        if _classify_document(target_document, title, chunks) != INDICE:
+            continue
+        names.add(canonicalize(target.rsplit("/", 1)[-1]))
+        if title:
+            names.add(canonicalize(title))
+    return frozenset(names)
 
 
 async def _sync_graph(
@@ -532,6 +707,7 @@ async def _sync_graph(
     generate_relations: AsyncGenerate,
     embed: AsyncEmbed,
     merge_verdict: MergeVerdict,
+    extracted_by: str = LLM_EXTRACTED_BY,
 ) -> dict[str, Any]:
     """Núcleo testeable con fakes (engine/driver/LLM inyectados)."""
     loaded = await _load_document_chunks(engine, doc_id)
@@ -539,10 +715,32 @@ async def _sync_graph(
         return {"doc_id": str(doc_id), "synced": False}
     _title, chunks = loaded
     document = await get_document(engine, doc_id)
-
-    entities, relations = await _extract_entities_and_relations(
-        chunks, generate_entities=generate_entities, generate_relations=generate_relations
+    note_kind = _classify_document(document, _title, chunks)
+    excluded_names = (
+        await _linked_index_names(engine, document)
+        if document is not None and extraction_policy(note_kind).run_llm
+        else frozenset()
     )
+
+    issues: list[str] = []
+    entities, relations = await _extract_entities_and_relations(
+        chunks,
+        issues=issues,
+        generate_entities=generate_entities,
+        generate_relations=generate_relations,
+        note_kind=note_kind,
+        excluded_names=excluded_names,
+    )
+    # Una nota larga sin ninguna entidad es sospechosa aunque el JSON fuera válido.
+    if (
+        not entities
+        and extraction_policy(note_kind).run_llm
+        and sum(len(text) for _, text in chunks) >= LONG_NOTE_CHARS
+    ):
+        issues.append("nota_larga_sin_entidades")
+    if issues:
+        logger.warning("extraccion_incompleta doc_id=%s problemas=%s", doc_id, issues)
+
     # s9: boost por alias ya aplicado en _resolve_entity/_boosted_confidence al
     # fusionar con lo existente; aquí solo se normalizan las candidatas nuevas.
     normalized = apply_confidence_rules(
@@ -558,9 +756,12 @@ async def _sync_graph(
             engine=engine,
             embed=embed,
             merge_verdict=merge_verdict,
+            extracted_by=extracted_by,
         )
 
-    relations_written = await _sync_relations(driver, relations, node_ids, str(doc_id))
+    relations_written = await _sync_relations(
+        driver, relations, node_ids, str(doc_id), extracted_by=extracted_by
+    )
 
     # doc 12 §10.4: aristas determinísticas desde la estructura del vault — la
     # fuente primaria de conectividad; la extracción LLM (arriba) es refuerzo.
@@ -572,7 +773,11 @@ async def _sync_graph(
             doc_id=str(doc_id),
             document=document,
             entity_node_ids=list(node_ids.values()),
+            note_kind=note_kind,
         )
+
+    if document is not None:
+        await neo4j_storage.set_extraction_issues(driver, doc_id=str(doc_id), issues=issues)
 
     # doc 12 §4: persiste qué nodos salieron de cada chunk — EntityCandidate.chunk_ids
     # es transitorio, esto es lo único que sobrevive para que la task de relaciones
@@ -588,6 +793,8 @@ async def _sync_graph(
     return {
         "doc_id": str(doc_id),
         "synced": True,
+        "note_kind": note_kind,
+        "extraction_issues": issues,
         "entities": len(normalized),
         "relations": relations_written,
         "structural": structural,
@@ -604,10 +811,10 @@ async def _async_graph_sync(doc_id: uuid.UUID) -> dict[str, Any]:
     driver = neo4j_storage.create_driver(settings)
 
     async def generate_entities(prompt: str) -> str:
-        return await llm.generate(prompt, system=ENTITIES_SYSTEM)
+        return await llm.generate(prompt, system=ENTITIES_SYSTEM, max_tokens=EXTRACTION_MAX_TOKENS)
 
     async def generate_relations(prompt: str) -> str:
-        return await llm.generate(prompt, system=RELATIONS_SYSTEM)
+        return await llm.generate(prompt, system=RELATIONS_SYSTEM, max_tokens=EXTRACTION_MAX_TOKENS)
 
     async def embed(texts: list[str]) -> list[list[float]]:
         return await embedder.embed(texts)
@@ -624,6 +831,7 @@ async def _async_graph_sync(doc_id: uuid.UUID) -> dict[str, Any]:
             generate_relations=generate_relations,
             embed=embed,
             merge_verdict=merge_verdict,
+            extracted_by=llm_extracted_by(settings.ollama_llm_model),
         )
     finally:
         await llm.aclose()
@@ -632,7 +840,15 @@ async def _async_graph_sync(doc_id: uuid.UUID) -> dict[str, Any]:
         await engine.dispose()
 
 
-@app.task(name="kos.graph_sync")
+# Con varias notas a la vez, Ollama las encola y el timeout corre mientras esperan.
+# Sin reintento la nota quedaba fuera del grafo hasta que alguien la editara.
+# La tarea es idempotente (MERGE), así que repetirla es seguro.
+@app.task(
+    name="kos.graph_sync",
+    autoretry_for=(httpx.TransportError,),
+    retry_backoff=60,
+    max_retries=4,
+)
 def graph_sync(doc_id: str) -> dict[str, Any]:
     """Extrae entidades/relaciones y las sincroniza a Neo4j (idempotente por MERGE).
 

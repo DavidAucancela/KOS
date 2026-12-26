@@ -82,3 +82,49 @@ def test_watch_devuelve_iterador_vacio(mini_vault: Path) -> None:
 
 def test_cumple_el_protocolo_connector(mini_vault: Path) -> None:
     assert isinstance(ObsidianConnector(mini_vault), Connector)
+
+
+def test_fetch_traduce_tipo_del_frontmatter_a_declared_kind(tmp_path: Path) -> None:
+    # doc 16 §3.2a: el núcleo lee `declared_kind`, nunca el frontmatter de Obsidian.
+    (tmp_path / "Reunion.md").write_text("---\ntipo: transcripción\n---\nHola.\n", encoding="utf-8")
+    (tmp_path / "Libre.md").write_text("Sin frontmatter.\n", encoding="utf-8")
+    connector = ObsidianConnector(tmp_path)
+    metas = {ref.source_id: connector.fetch(ref).source_metadata for ref in connector.discover()}
+    assert metas["Reunion.md"]["declared_kind"] == "transcripción"
+    assert metas["Libre.md"]["declared_kind"] is None
+
+
+def test_plantilla_no_se_declara_como_tipo_de_nota(tmp_path: Path) -> None:
+    (tmp_path / "Base.md").write_text("---\ntipo: plantilla\n---\n# Título\n", encoding="utf-8")
+    connector = ObsidianConnector(tmp_path)
+    [ref] = list(connector.discover())
+    meta = connector.fetch(ref).source_metadata
+    assert meta["doc_type"] == "template"
+    assert meta["declared_kind"] is None
+
+
+def test_nota_sin_descargar_de_icloud_se_marca_no_disponible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Hallazgo del 2026-10-06: un archivo `dataless` se leía como texto vacío.
+    from kos_connectors.base import SourceUnavailableError
+    from kos_connectors.obsidian import connector as connector_module
+
+    (tmp_path / "Nube.md").write_text("contenido real", encoding="utf-8")
+    (tmp_path / "Local.md").write_text("contenido local", encoding="utf-8")
+    monkeypatch.setattr(connector_module, "_is_dataless", lambda path: path.name == "Nube.md")
+    connector = ObsidianConnector(tmp_path)
+
+    refs = {ref.source_id: ref for ref in connector.discover()}
+    assert refs["Nube.md"].available is False
+    assert refs["Local.md"].available is True
+    with pytest.raises(SourceUnavailableError):
+        connector.fetch(refs["Nube.md"])
+
+
+def test_is_dataless_lee_el_flag_de_macos(tmp_path: Path) -> None:
+    from kos_connectors.obsidian.connector import _is_dataless
+
+    nota = tmp_path / "Local.md"
+    nota.write_text("texto", encoding="utf-8")
+    assert _is_dataless(nota) is False

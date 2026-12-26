@@ -172,6 +172,10 @@ el SDK.
 
 Multi-usuario y workspaces, permisos, marketplace MCP, panel de administración, más conectores (Notion, Gmail, Slack, Discord, Jira, Confluence, WhatsApp, transcripciones, vídeo/audio, SQL, APIs), Kubernetes, Temporal.
 
+> **Nota v1.0 (2026-12-23, [doc 16](16-calidad-del-recomendador.md) §3.5 y §7):** en la segunda
+> ventana "útil" significa **aceptada** por el usuario. El criterio (≥1 útil por semana durante un
+> mes) no cambia. La ventana todavía no ha arrancado.
+
 ## Reglas del roadmap
 
 1. No se empieza una versión sin cerrar el criterio de salida de la anterior.

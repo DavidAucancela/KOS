@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     # Modelo ligero por defecto (~2 GB); subir a qwen2.5/qwen3 si hay recursos.
     ollama_llm_model: str = "llama3.2:latest"
     ollama_embedding_model: str = "bge-m3"
+    # Timeout por llamada del cliente HTTP de Ollama cuando el caller no pasa uno
+    # explícito. Subirlo para corridas largas en lote (re-escaneo del grafo, doc 16
+    # §3.7), donde un `ReadTimeout` de 120 s hacía fallar ~20% de las notas.
+    ollama_timeout_seconds: float = 120.0
 
     # Fuentes de conocimiento
     obsidian_vault_path: str = ""
@@ -84,6 +88,9 @@ class Settings(BaseSettings):
 
     # Autenticación (ADR-0010): lista `nombre:clave` separada por comas. Vacía =
     # solo conexiones locales, que es el modo local de siempre.
+    # Temas que siguen las lagunas (proyectos propios), separados por comas. Vacío =
+    # cualquier concepto (doc 16 §3.3).
+    kos_gap_focus: str = ""
     kos_api_keys: str = ""
     kos_rate_limit_per_minute: int = 120
     # Límite aparte y más estricto para lo que gasta LLM cloud por petición.

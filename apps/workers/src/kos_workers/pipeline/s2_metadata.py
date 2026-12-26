@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from kos_core.schemas import ParsedDocument
@@ -108,6 +108,13 @@ def _parse_datetime(value: object) -> datetime | None:
     return None
 
 
+def _latest(*values: datetime | None) -> datetime | None:
+    """La más reciente. Para comparar, una fecha sin zona se toma como UTC; el valor
+    devuelto no se modifica."""
+    present = [value for value in values if value is not None]
+    return max(present, key=lambda v: v if v.tzinfo else v.replace(tzinfo=UTC), default=None)
+
+
 def _first_key(data: dict[str, Any], keys: tuple[str, ...]) -> object:
     for key in keys:
         if key in data:
@@ -157,9 +164,11 @@ def extract_metadata(doc: ParsedDocument) -> ParsedDocument:
         _parse_datetime(_first_key(frontmatter, ("created", "created_at", "date")))
         or doc.created_at
     )
-    modified_at = (
-        _parse_datetime(_first_key(frontmatter, ("modified", "updated", "modified_at")))
-        or doc.modified_at
+    # La más reciente de las dos: la fecha escrita en la nota suele quedarse en la de
+    # creación, y la del archivo es la que refleja la última edición.
+    modified_at = _latest(
+        _parse_datetime(_first_key(frontmatter, ("modified", "updated", "modified_at"))),
+        doc.modified_at,
     )
 
     keywords = list(doc.keywords)

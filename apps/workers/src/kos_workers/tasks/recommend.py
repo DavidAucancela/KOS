@@ -15,11 +15,8 @@ vigente en Redis al cumplirse `DEBOUNCE_SECONDS` ejecuta de verdad; cualquier
 `_async_recommend` construye el `RecommenderAgent` real (vía servidor MCP
 embebido, mismo patrón que `kos.memory_learn` desde Sprint 21). Sprint 23
 reemplaza el placeholder de Sprint 22 por el primer tipo real: lagunas de
-conocimiento (`gaps_by_prerequisite`, doc 11 §4/§5) — nodos `PREREQUISITE_OF`
-débilmente evidenciados en el vault. Sin `KNOWS`/`Person` real todavía
-(decisión explícita al planificar el sprint: no existe un nodo que represente
-"el usuario", ver docs/deuda-tecnica.md) — `confidence` del propio nodo es el
-proxy.
+conocimiento. Desde el Sprint 27 (doc 16 §3.3) la señal es "concepto mencionado
+en varias notas y sin nota propia"; la anterior, por baja confianza, se retiró.
 
 Sprint 24 suma el segundo tipo: contradicciones. A diferencia de lagunas
 (consulta de grafo pura, determinística), esto no tiene forma determinística
@@ -39,10 +36,12 @@ import asyncio
 import json
 import logging
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from kos_agents.recommender import RecommenderAgent
 from kos_core.config import get_settings
+from kos_core.gaps import GapCandidate
 from kos_core.llm.factory import make_embedding_client
 from kos_core.llm.ollama import OllamaLLMClient
 from kos_core.schemas.agents import AgentRequest, EvidenceRef
@@ -55,6 +54,7 @@ from kos_mcp.client import EmbeddedToolCaller
 from kos_mcp.server import AppContext as MCPAppContext
 from kos_mcp.server import create_server as create_mcp_server
 from kos_workers.celery_app import app
+from kos_workers.tasks.gap_candidates import gap_evidence, load_gaps
 
 logger = logging.getLogger(__name__)
 
@@ -67,11 +67,8 @@ _PENDING_NODES_KEY = "kos:recommend:pending_nodes"
 _PENDING_RELATIONS_KEY = "kos:recommend:pending_relations"
 _FLUSH_TOKEN_KEY = "kos:recommend:flush_token"
 
-# Tope por pasada (Sprint 23): evita que una resincronización grande del
-# vault genere una ráfaga de decenas de recomendaciones de una sola vez —
-# mismo espíritu que los demás límites fijos en código de este dominio
-# (DEBOUNCE_SECONDS acá mismo, SIMILARITY_THRESHOLD en graph_sync.py).
-MAX_GAP_RECOMMENDATIONS_PER_RUN = 5
+# Tope semanal de lagunas (doc 16 §3.3): una ráfaga que nadie revisa no sirve.
+MAX_GAP_RECOMMENDATIONS_PER_WEEK = 3
 
 # Banda de similitud para candidatos de contradicción (Sprint 24, doc 11 §4):
 # por encima del techo ya es terreno de "duplicado/mismo contenido" (doc 04
@@ -134,23 +131,24 @@ def _decode(value: bytes | str) -> str:
     return value.decode() if isinstance(value, bytes) else value
 
 
-def _gap_agent_request(candidate: dict[str, Any], *, trace_id: str) -> AgentRequest:
-    name = candidate["name"] or candidate["canonical_name"]
-    blocks: list[str] = candidate["blocks"]
-    confidence = float(candidate["confidence"])
-    blocked_text = ", ".join(blocks) if blocks else "otros conceptos del grafo"
+def _gap_agent_request(
+    candidate: GapCandidate, evidence: list[EvidenceRef], *, trace_id: str
+) -> AgentRequest:
     return AgentRequest(
-        task="laguna de conocimiento por PREREQUISITE_OF débilmente evidenciado (doc 11 §4)",
+        task="laguna: concepto muy mencionado sin nota propia (doc 16 §3.3)",
         inputs={
             "type": "gap",
-            "title": f"Posible laguna: {name}",
+            "title": f"Sin nota propia: {candidate.name}",
             "description": (
-                f"'{name}' es prerrequisito de {blocked_text} pero tiene poca evidencia en "
-                f"tu vault (confidence={confidence:.2f}) — revisalo o documentalo mejor."
+                f"Mencionas '{candidate.name}' en {candidate.total} notas "
+                f"({candidate.recent} en el último mes) pero no tienes una nota que lo "
+                "explique. ¿Vale la pena escribir una?"
             ),
-            "target_entities": [candidate["node_id"]],
-            "confidence": round(1.0 - confidence, 2),
-            "priority": len(blocks),
+            "evidence": [item.model_dump(mode="json") for item in evidence],
+            "target_entities": candidate.node_ids,
+            # Conteo determinista, no una probabilidad: crece con las menciones.
+            "confidence": round(min(0.9, 0.4 + 0.05 * candidate.total), 2),
+            "priority": candidate.recent,
             "source_event_id": trace_id,
         },
         trace_id=trace_id,
@@ -214,17 +212,20 @@ def _contradiction_agent_request(
 async def _run_gap_recommendations(
     driver: Any, engine: Any, agent: RecommenderAgent, *, trace_id: str
 ) -> tuple[int, list[str]]:
-    candidates = await neo4j_storage.gaps_by_prerequisite(driver)
+    candidates, notes = await load_gaps(driver, engine)
     created: list[str] = []
+    this_week = await postgres_storage.count_recommendations_since(
+        engine, type="gap", since=datetime.now(UTC) - timedelta(days=7)
+    )
     for candidate in candidates:
-        if len(created) >= MAX_GAP_RECOMMENDATIONS_PER_RUN:
+        if this_week + len(created) >= MAX_GAP_RECOMMENDATIONS_PER_WEEK:
             break
-        target_entities = [candidate["node_id"]]
-        if await postgres_storage.has_active_recommendation(
-            engine, type="gap", target_entities=target_entities
-        ):
+        if await postgres_storage.has_active_gap(engine, node_ids=candidate.node_ids):
             continue
-        response = await agent(_gap_agent_request(candidate, trace_id=trace_id))
+        evidence = await gap_evidence(engine, candidate, notes)
+        if not evidence:
+            continue  # sin cita no se recomienda (doc 16 §3.4)
+        response = await agent(_gap_agent_request(candidate, evidence, trace_id=trace_id))
         recommendation_id = response.outputs.get("recommendation_id")
         if recommendation_id is not None:
             created.append(str(recommendation_id))
@@ -276,8 +277,8 @@ async def _run_contradiction_recommendations(
 async def _async_recommend(
     *, node_ids: list[str], relation_ids: list[str], trace_id: str
 ) -> dict[str, Any]:
-    """Busca candidatos de laguna de conocimiento (`gaps_by_prerequisite`, doc
-    11 §4/§5) y de contradicción (similitud de embedding entre chunks +
+    """Busca candidatos de laguna de conocimiento (doc 16 §3.3) y de contradicción
+    (similitud de embedding entre chunks +
     veredicto LLM, doc 11 §4, Sprint 24), y persiste uno por candidato nuevo
     (no ya `pending`) vía el `RecommenderAgent` real sobre un servidor MCP
     embebido (mismo patrón que `kos.memory_learn`, Sprint 21). `node_ids`/

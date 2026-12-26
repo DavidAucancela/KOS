@@ -33,8 +33,10 @@ from kos_core.storage import postgres as postgres_storage
 from kos_core.storage import search as search_storage
 from kos_core.storage.postgres import create_engine
 from kos_workers.celery_app import app
+from kos_workers.pipeline._json_utils import EXTRACTION_MAX_TOKENS
 from kos_workers.pipeline.s8_relations import RELATIONS_SYSTEM, build_relations_prompt
 from kos_workers.pipeline.s8_relations import parse_relations_response as parse_relations
+from kos_workers.tasks.graph_sync import LLM_EXTRACTED_BY, llm_extracted_by, merge_llm_relation
 
 # Mismos valores que `CONTRADICTION_SIMILARITY_FLOOR/CEILING` (tasks/recommend.py,
 # doc 11 §4) como punto de partida (doc 12 §4 lo deja abierto a calibrar):
@@ -51,7 +53,13 @@ MAX_CHUNKS_PER_RUN = 30
 
 
 async def _discover_for_chunk(
-    engine: Any, driver: Any, generate: Any, *, own_doc_id: str, chunk_id: str
+    engine: Any,
+    driver: Any,
+    generate: Any,
+    *,
+    own_doc_id: str,
+    chunk_id: str,
+    extracted_by: str = LLM_EXTRACTED_BY,
 ) -> tuple[bool, int]:
     """Un chunk del documento recién sincronizado: busca un chunk de OTRO
     documento en banda de similitud y, si ambos ya tienen entidades resueltas,
@@ -98,7 +106,7 @@ async def _discover_for_chunk(
         target_id = by_canonical.get(canonicalize(relation.target))
         if source_id is None or target_id is None:
             continue  # defensivo: s8 ya restringe a entidades conocidas
-        await neo4j_storage.merge_relation(
+        await merge_llm_relation(
             driver,
             source_id=source_id,
             relation_type=relation.relation,
@@ -108,6 +116,7 @@ async def _discover_for_chunk(
             if other is not None
             else [own_doc_id],
             source_confidences=[relation.confidence, relation.confidence],
+            extracted_by=extracted_by,
         )
         written += 1
     return True, written
@@ -122,14 +131,19 @@ async def _async_discover_cross_document_relations(
     llm = OllamaLLMClient(settings)
 
     async def generate(prompt: str) -> str:
-        return await llm.generate(prompt, system=RELATIONS_SYSTEM)
+        return await llm.generate(prompt, system=RELATIONS_SYSTEM, max_tokens=EXTRACTION_MAX_TOKENS)
 
     try:
         checked = 0
         written = 0
         for chunk_id in chunk_ids[:MAX_CHUNKS_PER_RUN]:
             did_check, relations_written = await _discover_for_chunk(
-                engine, driver, generate, own_doc_id=doc_id, chunk_id=chunk_id
+                engine,
+                driver,
+                generate,
+                own_doc_id=doc_id,
+                chunk_id=chunk_id,
+                extracted_by=llm_extracted_by(settings.ollama_llm_model),
             )
             checked += int(did_check)
             written += relations_written

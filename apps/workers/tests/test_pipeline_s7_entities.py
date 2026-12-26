@@ -51,3 +51,24 @@ def test_no_muta_la_entrada() -> None:
 def test_build_prompt_none_si_vacio() -> None:
     assert build_entities_prompt("   ") is None
     assert build_entities_prompt("hola") is not None
+
+
+def test_confidence_cero_se_trata_como_ausente() -> None:
+    # doc 16 §3.1: el 0.0 copiado de la plantilla del prompt no mide nada.
+    respuesta = '[{"name": "Hashcat", "type": "Technology", "confidence": 0.0}]'
+    stage = make_entities_stage(lambda prompt: respuesta)
+    [entidad] = stage(_doc("Hashcat rompe hashes.")).entities
+    assert entidad.confidence == 0.5
+
+
+def test_confidence_distinta_de_cero_se_respeta() -> None:
+    respuesta = '[{"name": "Hashcat", "type": "Technology", "confidence": 0.2}]'
+    stage = make_entities_stage(lambda prompt: respuesta)
+    [entidad] = stage(_doc("Hashcat rompe hashes.")).entities
+    assert entidad.confidence == 0.2
+
+
+def test_prompt_no_usa_la_plantilla_ambigua() -> None:
+    prompt = build_entities_prompt("Usamos FastAPI.")
+    assert prompt is not None
+    assert "0.0-1.0" not in prompt
