@@ -129,6 +129,10 @@ genéricas. Con `KOS_GAP_FOCUS` (nombres separados por comas) solo esos temas so
 además cuentan las notas que los llevan en el título o en la ruta. Vacío = cualquier concepto.
 No se usa el tipo `Project` del grafo: también marca así `Django` o `backend`.
 
+**Ajustes (2026-12-26):** el `README` o `Index` de una carpeta cuenta como nota propia del tema
+que da nombre a la carpeta, porque ya lo resume. Y no se cita una nota que nombra 3 o más temas
+de enfoque: es un listado (portada o índice general) y no explica ninguno.
+
 **Prioridad:** gana lo que creció recientemente, no el total histórico. Se ordena por menciones
 en notas modificadas en las últimas 4 semanas y luego por total. Así la recomendación responde a
 un cambio real del vault (meta de v1.0) y no es siempre "django".

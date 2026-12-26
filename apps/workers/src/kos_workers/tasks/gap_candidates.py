@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from kos_core.config import get_settings
-from kos_core.gaps import GapCandidate, NoteInfo, quote_around, rank_gaps
+from kos_core.gaps import GapCandidate, NoteInfo, is_listing, quote_around, rank_gaps
 from kos_core.schemas.agents import EvidenceRef
 from kos_core.storage import neo4j as neo4j_storage
 from kos_core.storage import postgres as postgres_storage
@@ -37,12 +37,15 @@ async def gap_evidence(
     engine: Any, candidate: GapCandidate, notes: dict[str, NoteInfo]
 ) -> list[EvidenceRef]:
     """Hasta `MAX_EVIDENCE_NOTES` notas donde el nombre aparece en el texto. Una nota
-    que no lo nombra literalmente no se cita."""
+    que no lo nombra literalmente no se cita, y un listado de temas tampoco."""
+    topics = get_settings().kos_gap_focus.split(",")
     chunks: dict[str, list[dict[str, Any]]] = {}
     for row in await postgres_storage.chunk_texts_for_docs(engine, candidate.doc_ids):
         chunks.setdefault(str(row["doc_id"]), []).append(row)
     evidence: list[EvidenceRef] = []
     for doc_id in candidate.doc_ids:
+        if is_listing(" ".join(r["text"] for r in chunks.get(str(doc_id), [])), topics):
+            continue
         for row in chunks.get(str(doc_id), []):
             quote = quote_around(row["text"], [candidate.name, candidate.key])
             if quote is None:
