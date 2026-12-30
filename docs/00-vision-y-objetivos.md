@@ -50,13 +50,14 @@ Esto cambia el enfoque por completo: no se trata de buscar archivos, se trata de
 
 ## 5. Casos de uso canónicos
 
-Estos cinco casos guían todas las decisiones de diseño. Si una funcionalidad no sirve a ninguno, no se construye.
+Estos seis casos guían todas las decisiones de diseño. Si una funcionalidad no sirve a ninguno, no se construye.
 
 1. **Consulta con evidencia** — "¿Qué sé sobre X?" → respuesta sintetizada con citas a las fuentes originales.
 2. **Navegación por relaciones** — "¿Qué conecta FastAPI con mi proyecto de agentes?" → camino en el grafo, no similitud de texto.
 3. **Memoria de contexto** — "¿Qué decidimos sobre esto hace seis meses?" → memoria episódica versionada.
 4. **Detección de lagunas** — "Sabes Docker, FastAPI, Linux y Git; te falta Kubernetes" → deducido por el grafo, no escrito por nadie.
 5. **Mantenimiento automático** — nueva nota → embeddings, grafo, memoria y roadmap se actualizan solos.
+6. **Actividad y pendientes** — "¿En qué trabajé esta semana?", "¿qué me quedó pendiente?" → calculado a partir de registros, privado y en el equipo ([doc 18](18-actividad-diaria.md), agregado 2026-12-30).
 
 ## 6. Métricas de éxito
 
