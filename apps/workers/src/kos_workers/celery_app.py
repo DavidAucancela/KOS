@@ -40,6 +40,7 @@ def create_celery() -> Celery:
             "kos_workers.tasks.cooccurrence_relations",
             "kos_workers.tasks.memory",
             "kos_workers.tasks.recommend",
+            "kos_workers.tasks.activity",
         ],
     )
     celery.conf.update(
@@ -61,6 +62,8 @@ def create_celery() -> Celery:
                 "task": "kos.memory_consolidate",
                 "schedule": settings.kos_memory_consolidation_hours * 3600,
             },
+            # Actividad diaria (doc 18): la task no hace nada si está apagada.
+            "import-activity": {"task": "kos.import_activity", "schedule": 900},
         },
     )
     return celery

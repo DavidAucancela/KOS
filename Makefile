@@ -5,7 +5,7 @@
 # (Python ignora los .pth ocultos). Ver docs/09 §1.
 export UV_PROJECT_ENVIRONMENT := $(HOME)/.venvs/kos
 
-.PHONY: up down ps logs clean pull-models obs-up llm-obs-up llm-obs-down install dev dev-api \
+.PHONY: activity activity-install activity-uninstall up down ps logs clean pull-models obs-up llm-obs-up llm-obs-down install dev dev-api \
         dev-workers dev-beat dev-web migrate lint test test-integration demo reindex guardian-watch \
         mcp-inspect mcp-demo agents-demo help
 
@@ -75,6 +75,16 @@ demo: ## Demo del Sprint 1: embedding con bge-m3 guardado y consultado en pgvect
 
 reindex: ## kos reindex: reconstruye los derivados desde MinIO + fuentes (doc 05 §5; s=nombre opcional)
 	uv run python scripts/kos_reindex.py $(if $(s),--source $(s),)
+
+activity-install: ## Captura horaria del tiempo de pantalla en macOS (doc 18)
+	sh scripts/activity_agent.sh install
+
+activity-uninstall: ## Quita la captura horaria (conserva los datos)
+	sh scripts/activity_agent.sh uninstall
+
+activity: ## Importa y muestra la actividad de los últimos 7 días (doc 18)
+	uv run python scripts/activity.py import
+	uv run python scripts/activity.py show
 
 guardian-watch: ## Vigía de ahorro de recursos: apaga la infra Docker sin uso (doc 09 §9; requiere KOS_GUARDIAN_ENABLED=true)
 	uv run python -m kos_api.ops.docker_guardian watch
