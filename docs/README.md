@@ -24,6 +24,7 @@ Estos documentos son la **fuente de verdad del diseño**. Ninguna fase de desarr
 | 15 | [Multiproveedor LLM](15-multiproveedor-llm.md) | Extiende ADR-0007 sobre ADR-0006 | 🟡 Borrador (proveedores OpenAI-compatibles ya usables sin código; §5 requiere ADR-0008) |
 | 16 | [Calidad del Recomendador](16-calidad-del-recomendador.md) | Sprint 27 / segunda ventana de v1.0 | 🟢 Aprobado e implementado salvo §3.6, aplazada (2026-12-23) |
 | 17 | [Consultas por proyecto](17-consultas-por-proyecto.md) | Mejora de búsqueda, sin sprint | 🟡 Borrador (2026-12-26) |
+| 18 | [Actividad diaria](18-actividad-diaria.md) | Caso de uso nuevo, sin sprint | 🟢 Entrega 1 aprobada (2026-12-30), en prueba de 7 días |
 
 Estados: 🟡 Borrador → 🔵 En revisión → 🟢 Aprobado. Un doc marcado "implementado" ya tiene código
 real construido sobre él — cambiarlo requiere PR igual que cualquier documento en revisión, no
@@ -45,6 +46,7 @@ Las decisiones técnicas puntuales se registran en [`adr/`](adr/). Cada ADR capt
 | [0008](adr/0008-proveedor-cloud-por-defecto-en-despliegue-gestionado.md) | Cloud (LLM + embeddings bge-m3 hospedado) como default del entorno en el despliegue gestionado, con cadena de dos proveedores cloud y `cloud_safe=false` = fuente no ingerida |
 | [0009](adr/0009-planificacion-por-cron-de-railway.md) | La planificación la hace el cron de Railway (2×/día); el worker drena la cola con timeout de 30 min y sale (sin Celery beat) |
 | [0010](adr/0010-autenticacion-por-api-key.md) | Claves nombradas + Basic auth sobre todas las rutas (incluida la web) + rate limit para cualquier despliegue expuesto |
+| [0011](adr/0011-actividad-aparte-de-los-documentos.md) | La actividad se guarda aparte de los documentos y no sale del equipo |
 
 ## Deuda técnica
 
