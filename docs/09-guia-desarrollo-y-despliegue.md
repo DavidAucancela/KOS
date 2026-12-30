@@ -47,6 +47,9 @@ Las importaciones que violan esta tabla se rechazan en CI (import-linter).
 - Lint y formato: **ruff** (incluye formateo). Sin black/isort aparte.
 - Pydantic v2 para todo esquema; nada de dicts sueltos cruzando fronteras.
 - Tests: **pytest**; los tests de cada paquete viven junto al paquete (`tests/`).
+  Los unitarios no alcanzan la infraestructura real: el `conftest.py` de la raíz apunta todos los
+  servicios a un puerto cerrado y vacía las credenciales, sin importar el `.env`. Solo los marcados
+  `integration` usan la infraestructura local.
 - Nombres: módulos `snake_case`, esquemas `PascalCase`, eventos `dominio.pasado` (`document.parsed`).
 
 ### TypeScript
