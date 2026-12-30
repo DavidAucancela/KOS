@@ -22,6 +22,11 @@ RECENT_WINDOW = timedelta(weeks=4)
 # Notas que no cuentan como mención: un índice o una plantilla nombran, no explican.
 _UNCOUNTED_NOTE_KINDS = frozenset({"indice", "plantilla"})
 
+# Una nota así resume la carpeta que la contiene: es la nota propia de ese tema.
+_FOLDER_INDEX_STEMS = frozenset({"readme", "index"})
+# Un texto que nombra tantos temas de enfoque es un listado y no explica ninguno.
+LISTING_TOPICS = 3
+
 # Términos demasiado genéricos para proponer una nota. Ampliable.
 _GENERIC_WORDS = (
     "IA", "inteligencia artificial", "seguridad", "usuario", "usuarios", "user", "users",
@@ -61,10 +66,15 @@ class GapCandidate(BaseModel):
 
 
 def own_note_keys(notes: Iterable[NoteInfo]) -> set[str]:
-    """Nombres que ya tienen nota: título y nombre de archivo (sin carpeta)."""
+    """Nombres que ya tienen nota: título, nombre de archivo (sin carpeta) y la
+    carpeta cuando la nota es su README o índice."""
     keys: set[str] = set()
     for note in notes:
-        keys.add(canonicalize(PurePosixPath(note.source_id).stem))
+        path = PurePosixPath(note.source_id)
+        stem = canonicalize(path.stem)
+        keys.add(stem)
+        if stem in _FOLDER_INDEX_STEMS:
+            keys.add(canonicalize(path.parent.name))
         if note.title:
             keys.add(canonicalize(note.title))
     keys.discard("")
@@ -141,6 +151,13 @@ def rank_gaps(
             )
         )
     return sorted(candidates, key=lambda c: (-c.recent, -c.total, c.key))
+
+
+def is_listing(text: str, topics: Iterable[str]) -> bool:
+    """True si el texto nombra `LISTING_TOPICS` o más temas de enfoque."""
+    named = {canonicalize(t) for t in topics if quote_around(text, [t.strip()]) is not None}
+    named.discard("")
+    return len(named) >= LISTING_TOPICS
 
 
 def quote_around(text: str, terms: Iterable[str], *, width: int = 200) -> str | None:

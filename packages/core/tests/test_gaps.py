@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from kos_core.gaps import NoteInfo, quote_around, rank_gaps
+from kos_core.gaps import NoteInfo, is_listing, quote_around, rank_gaps
 
 NOW = datetime(2026, 12, 23, tzinfo=UTC)
 
@@ -98,3 +98,15 @@ def test_con_enfoque_el_guion_no_impide_reconocer_la_nota_propia() -> None:
     notes = [*_notes(4), NoteInfo(doc_id=uuid.uuid4(), source_id="p/LLM-Observatory.md")]
     entities = [_entity("LLM Observatory", notes[:4])]
     assert rank_gaps(entities, notes, now=NOW, focus=["LLM Observatory"]) == []
+
+
+def test_el_readme_o_indice_de_una_carpeta_es_su_nota_propia() -> None:
+    for name in ("_README.md", "Index.md"):
+        notes = [*_notes(4), NoteInfo(doc_id=uuid.uuid4(), source_id=f"Work/Atlas/{name}")]
+        assert rank_gaps([_entity("Atlas", notes[:4])], notes, now=NOW) == []
+
+
+def test_un_listado_de_temas_no_sirve_de_cita() -> None:
+    topics = ["Atlas", "Boreal", "Ceres"]
+    assert is_listing("proyecto/{atlas|boreal|ceres}", topics)
+    assert not is_listing("Atlas usa la API de Boreal", topics)

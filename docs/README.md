@@ -23,6 +23,7 @@ Estos documentos son la **fuente de verdad del diseño**. Ninguna fase de desarr
 | 14 | [Despliegue en Railway (single-tenant, techo de $3/mes)](14-despliegue-en-railway.md) | Opción de despliegue sobre doc 09 §7 | 🟡 Borrador (no planificado en roadmap; ADR-0008/0009/0010 aceptados; fases 0/A/B cerradas 2026-09-12 y C cerrada 2026-09-19 (infra real en Railway/Supabase/Aura/R2 verificada: `/health` abierto, resto protegido, cron ejecuta y sale); falta D: migrar los datos, hoy la base gestionada está vacía) |
 | 15 | [Multiproveedor LLM](15-multiproveedor-llm.md) | Extiende ADR-0007 sobre ADR-0006 | 🟡 Borrador (proveedores OpenAI-compatibles ya usables sin código; §5 requiere ADR-0008) |
 | 16 | [Calidad del Recomendador](16-calidad-del-recomendador.md) | Sprint 27 / segunda ventana de v1.0 | 🟢 Aprobado e implementado salvo §3.6, aplazada (2026-12-23) |
+| 17 | [Consultas por proyecto](17-consultas-por-proyecto.md) | Mejora de búsqueda, sin sprint | 🟡 Borrador (2026-12-26) |
 
 Estados: 🟡 Borrador → 🔵 En revisión → 🟢 Aprobado. Un doc marcado "implementado" ya tiene código
 real construido sobre él — cambiarlo requiere PR igual que cualquier documento en revisión, no
