@@ -215,3 +215,18 @@ Neo4j (~10-15s); Postgres/Redis/MinIO son casi inmediatos.
 - Los datos viven en **volúmenes nombrados de Docker** (`kos_postgres_data`, `kos_minio_data`, …), no en bind mounts bajo el repo: en macOS, `~/Documents` sincronizado con iCloud corrompe los datos de Postgres/MinIO (errores EDEADLK) y castiga el rendimiento.
 - Backup = `docker run --rm -v kos_minio_data:/data -v "$PWD":/backup alpine tar czf /backup/minio-backup.tgz /data` (con los servicios parados); igual para el resto de volúmenes.
 - Los almacenes derivados (pgvector, Neo4j) son **reconstruibles** desde MinIO + fuentes (`kos reindex`); el único dato irrecuperable son los blobs de MinIO y la memoria → prioridad de backup.
+
+## 10. Actividad diaria (doc 18, solo macOS y solo local)
+
+1. En `.env`: `KOS_ACTIVITY_ENABLED=true` y `KOS_ACTIVITY_REPOS` con las carpetas donde viven los
+   repos, separadas por comas. `KOS_ACTIVITY_GIT_AUTHORS` solo hace falta si se firman commits con
+   más de una identidad.
+2. `make migrate` crea la tabla `activity_events`.
+3. `make activity-install` instala la captura horaria de pantalla. Guarda en `~/.kos/activity` y
+   funciona con KOS apagado. `make activity-uninstall` la quita y conserva los datos.
+4. `make activity` importa y muestra los últimos 7 días. Con `make dev` corriendo se importa sola
+   cada 15 minutos.
+
+En el chat: "¿a qué hora empecé hoy?", "¿en qué trabajé esta semana?", "¿qué hice el lunes?".
+Para borrar un rango y que no vuelva a importarse:
+`uv run python scripts/activity.py forget AAAA-MM-DD [AAAA-MM-DD]`.

@@ -21,7 +21,13 @@ from kos_agents.research import ResearchAgent
 from kos_agents.retrieval import RetrievalAgent
 from kos_agents.writing import WritingAgent
 from kos_api.deps import postgres_engine, settings_dep, tool_caller
-from kos_api.services import memory_service, notes_service, query_service, template_intent_service
+from kos_api.services import (
+    activity_service,
+    memory_service,
+    notes_service,
+    query_service,
+    template_intent_service,
+)
 from kos_api.services.intent_service import detect_template_intent
 from kos_core.config import Settings
 from kos_core.schemas import EvidenceRef
@@ -238,6 +244,28 @@ async def query(
         )
         await _persist_turn(engine, conversation_id, query_text=body.query, response=response)
         return response
+
+    if settings.kos_activity_enabled:
+        activity = await activity_service.answer(engine, body.query)
+        if activity is not None:
+            response = QueryResponse(
+                query=body.query,
+                answer=activity.answer,
+                evidence=activity.evidence,
+                confidence=1.0 if activity.evidence else 0.0,
+                plan=[
+                    query_service.PlanStep(id="s0", agent="activity", task="resumir actividad"),
+                ],
+                degraded=False,
+                trace_id=trace_id,
+                # Sintético, como en los comandos: no hay fila en `plans`.
+                plan_id=str(uuid.uuid4()),
+                conversation_id=str(conversation_id),
+            )
+            # Vuelve antes de `enqueue_learn`: la memoria se copia al despliegue
+            # gestionado y la actividad no sale del equipo (doc 18 §5).
+            await _persist_turn(engine, conversation_id, query_text=body.query, response=response)
+            return response
 
     planner = Planner(
         llm=request.app.state.llm_client,

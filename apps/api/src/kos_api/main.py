@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from kos_api import middleware
 from kos_api.llm.factory import make_llm_client, make_writing_clients
 from kos_api.routes import (
+    activity,
     conversations,
     documents,
     graph,
@@ -103,6 +104,7 @@ def create_app() -> FastAPI:
     app.include_router(recommendations.router)
     app.include_router(memory_proposals.router)
     app.include_router(ops.router)
+    app.include_router(activity.router)
     _mount_web(app)
     return app
 

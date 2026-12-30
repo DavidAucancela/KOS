@@ -137,6 +137,15 @@ class Settings(BaseSettings):
     # una vez que existe. Vacío = no clonar (modo local, o volumen ya poblado).
     vault_repo_url: str = ""
 
+    # Actividad diaria (doc 18): apagada por defecto y solo en el equipo del usuario.
+    kos_activity_enabled: bool = False
+    # Donde la captura horaria deja el registro de pantalla.
+    kos_activity_dir: str = "~/.kos/activity"
+    # Carpetas con repos y autores de los commits, separados por comas. Sin autores se
+    # usa la identidad de git de cada repo.
+    kos_activity_repos: str = ""
+    kos_activity_git_authors: str = ""
+
     # Memoria (v0.4, doc 04 §3): cada cuánto corre la consolidación (episódica
     # repetida → semántica) y la media vida del decaimiento de `salience`.
     kos_memory_consolidation_hours: int = 24
