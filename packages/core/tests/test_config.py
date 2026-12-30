@@ -4,8 +4,9 @@ from kos_core.config import Settings
 
 
 def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    for var in ("OPENAI_API_KEY", "LLM_OBSERVATORY_URL", "LLM_OBSERVATORY_TOKEN"):
-        monkeypatch.delenv(var, raising=False)
+    # Sin entorno: ni el del desarrollador ni el aislado del conftest raíz.
+    for name in Settings.model_fields:
+        monkeypatch.delenv(name.upper(), raising=False)
     settings = Settings(_env_file=None)
     assert settings.postgres_dsn == "postgresql+psycopg://kos:kos_dev_password@localhost:5432/kos"
     assert settings.ollama_embedding_model == "bge-m3"
